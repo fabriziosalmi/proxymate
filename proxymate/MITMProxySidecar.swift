@@ -75,6 +75,22 @@ nonisolated final class MITMProxySidecar: @unchecked Sendable {
                                               inDirectory: "scripts/mitmproxy")
                 ?? findAddonInRepo()
 
+            // mitmdump signs with Proxymate's Root CA, the one the user
+            // trusts. Without this it generated its own CA in the confdir
+            // and every intercepted site failed certificate checks.
+            let confDir = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".proxymate/mitmproxy-conf").path
+            Self.prepareConfDir(confDir)
+            let caFile = (confDir as NSString).appendingPathComponent(Self.sidecarCAFileName)
+            do {
+                try TLSManager.shared.writeSidecarCA(to: caFile)
+            } catch {
+                throw SidecarError.noCA(error.localizedDescription)
+            }
+            // The decrypted key leaves the disk as soon as mitmdump has read
+            // it (it keeps the CA in memory), or when the start fails.
+            defer { try? FileManager.default.removeItem(atPath: caFile) }
+
             // Clean up old socket
             try? FileManager.default.removeItem(atPath: socketPath)
 
@@ -86,11 +102,11 @@ nonisolated final class MITMProxySidecar: @unchecked Sendable {
             p.executableURL = URL(fileURLWithPath: path)
             let args = Self.launchArguments(
                 upstreamHost: upstreamHost, upstreamPort: upstreamPort, listenPort: listenPort,
-                confDir: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".proxymate/mitmproxy-conf").path,
-                addonPath: addonPath)
+                confDir: confDir, addonPath: addonPath)
             p.arguments = args
             let stderrPipe = Pipe()
-            p.standardOutput = Pipe()
+            // Nobody reads stdout: a pipe would fill up and block mitmdump.
+            p.standardOutput = FileHandle.nullDevice
             p.standardError = stderrPipe
             p.terminationHandler = { [weak self] proc in
                 let stderrData = stderrPipe.fileHandleForReading.availableData
@@ -515,9 +531,22 @@ nonisolated final class MITMProxySidecar: @unchecked Sendable {
                 onEvent?(.log(.info, "MITM response: \(host) (\(json["status"] ?? 0))"))
             }
 
+        case "log":
+            // Lines the addon writes for the user, such as a host it stopped
+            // intercepting because it streams media. They were dropped.
+            if let line = Self.logLine(from: json) { onEvent?(.log(line.level, line.message)) }
+
         default:
             break
         }
+    }
+
+    /// A "log" event from the addon as a log line: level info, warn or error
+    /// (info when missing or unknown), message capped at 500 characters.
+    nonisolated static func logLine(from json: [String: Any]) -> (level: LogEntry.Level, message: String)? {
+        guard let message = json["message"] as? String, !message.isEmpty else { return nil }
+        let level = (json["level"] as? String).flatMap(LogEntry.Level.init(rawValue:)) ?? .info
+        return (level, String(message.prefix(500)))
     }
 
     // MARK: - Errors
@@ -531,16 +560,32 @@ nonisolated final class MITMProxySidecar: @unchecked Sendable {
         return hash.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// The file mitmproxy reads its CA from: private key then certificate.
+    static let sidecarCAFileName = "mitmproxy-ca.pem"
+
+    /// Makes the confdir owner-only and removes the CA files mitmdump wrote
+    /// when it generated its own CA, so only Proxymate's CA can be used.
+    static func prepareConfDir(_ dir: String) {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where name.hasPrefix("mitmproxy-ca") {
+            try? fm.removeItem(atPath: (dir as NSString).appendingPathComponent(name))
+        }
+    }
+
     enum SidecarError: LocalizedError {
         case notInstalled
         case launchFailed(String)
         case integrityFailed
+        case noCA(String)
 
         var errorDescription: String? {
             switch self {
             case .notInstalled: return "mitmdump not found. Install: brew install mitmproxy"
             case .launchFailed(let m): return "mitmproxy launch failed: \(m)"
             case .integrityFailed: return "mitmdump binary hash changed: possible tampering"
+            case .noCA(let m): return "the Root CA is missing or unreadable (\(m)). Generate and trust it under TLS Interception first."
             }
         }
     }
