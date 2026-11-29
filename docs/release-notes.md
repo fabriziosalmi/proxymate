@@ -1,5 +1,38 @@
 # Release notes
 
+## 0.9.63: tailnets through the proxy, an honest log, and values you can copy
+
+*Released 2026-11-29*
+
+### Changed behaviour
+
+- **Tailscale and NetBird hosts skip the proxy.** Names such as `host.tailnet.ts.net` resolve only through the VPN's DNS, which the bundled Squid cannot use, so they failed with 503; tailnet addresses went through Squid and were cached. `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `*.ts.net` and `*.netbird.cloud` are now in the default bypass list and the PAC file, and existing installs receive them at the next Enable.
+- **Your own destinations can skip the proxy.** Proxies → Direct takes domains and IPv4 networks (at most /8 wide) for names only your VPN can resolve, such as a Headscale domain or company names behind a VPN. Entries are validated before they reach the system settings.
+- **A refused upstream answers 502 at once.** When Squid or another upstream refused the connection, the request hung with no answer and nothing in the log.
+
+### Fixes
+
+- **"Upstream 127.0.0.1:3128 failed: Network is down" appeared during normal browsing.** The lines came from tunnels that had already finished successfully: the connection to Squid reported an error while the session was closing. They are gone, and a real failure now names the request (method and host) and the client port.
+- **An invalid Allowlist entry could send a different host direct.** In PAC Smart Bypass mode, entries were cleaned by dropping characters, so `a;b.com` became a DIRECT rule for `ab.com`. The Allowlist now refuses entries that can never match, and PAC skips invalid ones unchanged.
+- **The PAC file sent only part of 172.16.0.0/12 direct** (a /16 mask), and did not send `169.254.0.0/16` or `*.local` direct as the system settings do.
+- **The header always showed a warning triangle while the proxy was on.** It now shows a green check, and the warning only for WAF shadow mode or a pool without a healthy upstream, with the reason in the tooltip.
+- **Streaming hosts were counted per spelling.** TLS interception's streaming exclusion counted `Radio.Example` and `radio.example` as two hosts.
+
+### Interface
+
+- A small copy icon appears next to values on hover: log lines (with date, time and level), the PAC URL, proxy addresses, top hosts, Allow and Direct entries, and rule patterns. "Copy visible" in the Logs tab copies the filtered lines, oldest first.
+
+### Removed
+
+- The unused in-app TLS interceptor (`MITMHandler`, Secure Transport wrappers) and the swift-nio packages. TLS interception runs in the mitmproxy sidecar, as before.
+- Per-app process rules, which were saved but never applied. A saved value is deleted at launch.
+- The "Auto-detected (cert pinning)" list under TLS Interception, which nothing filled.
+
+### Development
+
+- CI builds and tests every push and pull request on macOS 26 runners, and fails when fewer tests run than expected. It is a required check on `main`.
+- The mitmproxy addon has its own tests, and `e2e-full.sh` now checks that the exfiltration scanner stops a secret instead of skipping that check.
+
 ## 0.9.62: five security fixes, a quit that restores the network, and screens that say what the app does
 
 *Released 2026-11-29*
