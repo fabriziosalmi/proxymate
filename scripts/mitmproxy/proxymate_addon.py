@@ -300,7 +300,10 @@ class ProxymateAddon:
     def _record_streaming_response(self, host: str, ct: str) -> None:
         """Record a magic-verified streaming response from `host`. When
         STREAMING_THRESHOLD entries land inside STREAMING_WINDOW_SEC, the
-        host graduates to _streaming_hosts + ignore_hosts."""
+        host graduates to _streaming_hosts + ignore_hosts. Host names are
+        case-insensitive, so "Radio.Example" and "radio.example" count as
+        one host."""
+        host = host.lower()
         now = time.monotonic()
         graduated = False
         with self._streaming_lock:

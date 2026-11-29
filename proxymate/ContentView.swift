@@ -3090,12 +3090,7 @@ struct MITMExcludeSection: View {
     @EnvironmentObject var state: AppState
     @State private var newExclude = ""
 
-    private var runtimeExcludes: [String] {
-        TLSManager.shared.getRuntimeExcludes()
-    }
-
     var body: some View {
-        let _ = state.statsTick  // 1Hz dependency — TLSManager auto-excludes are not ObservableObject
         VStack(alignment: .leading, spacing: 6) {
             Divider().padding(.vertical, 4)
             Text("BYPASS (skip MITM)").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
@@ -3141,19 +3136,6 @@ struct MITMExcludeSection: View {
                         Text(host).font(.system(.caption, design: .monospaced))
                     }
                 }
-            }
-
-            // Auto-detected excludes (cert pinning)
-            if !runtimeExcludes.isEmpty {
-                Text("Auto-detected (cert pinning):").font(.caption2).foregroundStyle(.secondary)
-                Text(runtimeExcludes.joined(separator: ", "))
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(3)
-                Button("Clear auto-excludes") {
-                    TLSManager.shared.resetPinningHistory()
-                }
-                .buttonStyle(.borderless).font(.caption2).foregroundStyle(.secondary)
             }
 
             // Default excludes (info only)

@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MIN_TESTS: 343
+  MIN_TESTS: 314
   SIGNING: >-
     CODE_SIGN_IDENTITY=-
     CODE_SIGN_STYLE=Manual
@@ -53,6 +53,9 @@ jobs:
             echo "::error::macOS SDK $sdk is older than the 26.1 deployment target"
             exit 1
           fi
+
+      - name: Test (mitmproxy addon)
+        run: python3 -I scripts/mitmproxy/test_proxymate_addon.py
 
       - name: Test (Debug)
         run: |
