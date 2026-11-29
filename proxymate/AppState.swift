@@ -39,6 +39,9 @@ final class AppState: ObservableObject {
     @Published var aiAgentSettings = AIAgentSettings()
     @Published var loopBreakerSettings = LoopBreakerSettings()
     @Published var aiSettings = AISettings()
+    /// The user's own destinations that skip the proxy (Proxies → Direct),
+    /// as typed and validated: domains and IPv4 networks.
+    @Published var directDestinations: [String] = []
     @Published var aiProviderStats: [String: AIProviderStats] = [:]
     @Published var blacklistSources: [BlacklistSource] = []
     @Published var exfiltrationPacks: [ExfiltrationPack] = []
@@ -136,6 +139,7 @@ final class AppState: ObservableObject {
     private let c2Key          = "proxymate.c2.v1"
     private let loopBreakerKey = "proxymate.loopbreaker.v2"  // v2: raised thresholds
     private let cloudSyncKey   = "proxymate.cloudsync.v1"
+    private let directKey      = "proxymate.direct.v1"
     private let diskCacheKey   = "proxymate.diskcache.v1"
     private let metricsKey     = "proxymate.metrics.v1"
     private let webhookKey     = "proxymate.webhook.v1"
@@ -378,7 +382,7 @@ final class AppState: ObservableObject {
         // enable() runs (admin prompt, networksetup) still cleans up.
         UserDefaults.standard.set(true, forKey: "proxymate.wasEnabled")
         do {
-            try await ProxyManager.enable(proxy: synthetic, pacURL: pacURL)
+            try await ProxyManager.enable(proxy: synthetic, pacURL: pacURL, extraBypass: directParsed)
         } catch {
             sidecarTask?.cancel()
             notify(.error, "System proxy apply failed: \(error.localizedDescription)")
@@ -484,7 +488,7 @@ final class AppState: ObservableObject {
             name: "Proxymate (local)", host: "127.0.0.1",
             port: Int(port), applyToHTTPS: true
         )
-        do { try await ProxyManager.enable(proxy: synthetic) }
+        do { try await ProxyManager.enable(proxy: synthetic, extraBypass: directParsed) }
         catch {
             log(.warn, "System-proxy reapply failed: \(error.localizedDescription)")
         }
@@ -926,6 +930,7 @@ final class AppState: ObservableObject {
     private func startPACListenerOnly(proxyPort: UInt16) {
         let directDomains = pacDirectDomains
         let socks5Port = socks5Settings.enabled ? UInt16(socks5Settings.port) : 0
+        PACServer.shared.updateExtraDirect(directParsed)
         PACServer.shared.start(settings: pacSettings, proxyPort: proxyPort,
                                 socks5Port: socks5Port, directDomains: directDomains)
     }
@@ -1317,6 +1322,43 @@ final class AppState: ObservableObject {
     /// "Allow host" from the Logs tab. It adds an Allowlist entry, the one
     /// list the Allow tab shows and PAC bypass reads; it used to add a
     /// WAF Allow Domain rule, which neither showed there nor bypassed PAC.
+    // MARK: - Direct destinations (skip the proxy)
+
+    /// Parsed entries; an entry saved by an older or edited build that no
+    /// longer validates is left out rather than passed to the shell.
+    var directParsed: [DirectDestination] {
+        directDestinations.compactMap { try? DirectDestination.parse($0).get() }
+    }
+
+    /// Adds a destination. Returns the reason when it is refused.
+    @discardableResult
+    func addDirectDestination(_ raw: String) -> String? {
+        switch DirectDestination.parse(raw) {
+        case .failure(let e):
+            return e.message
+        case .success(let d):
+            guard !directParsed.contains(d) else { return "\(d.display) is already on the list." }
+            directDestinations.append(d.display)
+            directDestinationsChanged()
+            return nil
+        }
+    }
+
+    func removeDirectDestination(_ entry: String) {
+        directDestinations.removeAll { $0 == entry }
+        directDestinationsChanged()
+    }
+
+    /// PAC picks the change up at once. The system exceptions need the
+    /// administrator password, so while the proxy is on they are applied
+    /// right away, at the user's own click.
+    private func directDestinationsChanged() {
+        save()
+        PACServer.shared.updateExtraDirect(directParsed)
+        guard isEnabled else { return }
+        Task { await reapplySystemProxyIfNeeded() }
+    }
+
     func addAllowRule(_ host: String) {
         let h = host.lowercased()
         guard !allowlist.contains(where: { $0.pattern.lowercased() == h }) else {
@@ -1382,6 +1424,7 @@ final class AppState: ObservableObject {
         if let data = try? JSONEncoder().encode(c2Settings) { d.set(data, forKey: c2Key) }
         if let data = try? JSONEncoder().encode(loopBreakerSettings) { d.set(data, forKey: loopBreakerKey) }
         if let data = try? JSONEncoder().encode(cloudSyncSettings) { d.set(data, forKey: cloudSyncKey) }
+        if let data = try? JSONEncoder().encode(directDestinations) { d.set(data, forKey: directKey) }
         if let data = try? JSONEncoder().encode(diskCacheSettings) { d.set(data, forKey: diskCacheKey) }
         if let data = try? JSONEncoder().encode(metricsSettings) { d.set(data, forKey: metricsKey) }
         if let data = try? JSONEncoder().encode(webhookSettings) { d.set(data, forKey: webhookKey) }
@@ -1441,6 +1484,7 @@ final class AppState: ObservableObject {
         Self.removeRetiredSettings(defaults: d)
         if let s = decodeDefaults(LoopBreakerSettings.self, key: loopBreakerKey) { loopBreakerSettings = s }
         if let s = decodeDefaults(CloudSyncSettings.self, key: cloudSyncKey) { cloudSyncSettings = s }
+        if let arr: [String] = decodeDefaults([String].self, key: directKey) { directDestinations = arr }
         if let s = decodeDefaults(DiskCacheSettings.self, key: diskCacheKey) { diskCacheSettings = s }
         if let s = decodeDefaults(MetricsSettings.self, key: metricsKey) { metricsSettings = s }
         if var s = decodeDefaults(WebhookSettings.self, key: webhookKey) {

@@ -31,6 +31,86 @@ enum ProxyManagerError: LocalizedError {
     }
 }
 
+/// A destination the user added to skip the proxy: a domain (the name and
+/// everything under it) or an IPv4 network.
+nonisolated enum DirectDestination: Hashable, Sendable {
+    case domain(String)
+    case ipv4(network: String, prefix: Int)
+
+    /// How it appears in the system proxy exceptions.
+    var systemExceptions: [String] {
+        switch self {
+        case .domain(let d): return [d, "*.\(d)"]
+        case .ipv4(let n, let p): return ["\(n)/\(p)"]
+        }
+    }
+
+    /// How it is written in the list the user sees and that is saved.
+    var display: String {
+        switch self {
+        case .domain(let d): return d
+        case .ipv4(let n, let p): return p == 32 ? n : "\(n)/\(p)"
+        }
+    }
+
+    /// Parses one entry typed by the user. Entries end up in a shell run
+    /// with administrator rights (networksetup) and in the PAC script, so
+    /// only letters, digits, dots, hyphens and one slash get through.
+    static func parse(_ raw: String) -> Result<DirectDestination, DirectEntryError> {
+        var t = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if t.isEmpty { return .failure(.empty) }
+        if t.hasPrefix("*.") { t.removeFirst(2) } else if t.hasPrefix(".") { t.removeFirst() }
+        let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789.-/")
+        guard t.allSatisfy({ allowed.contains($0) }) else { return .failure(.characters) }
+
+        let isIPv4Shaped = t.allSatisfy { $0.isNumber || $0 == "." || $0 == "/" }
+        if isIPv4Shaped {
+            let parts = t.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count <= 2 else { return .failure(.ipv4) }
+            let octets = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+            guard octets.count == 4 else { return .failure(.ipv4) }
+            var value: UInt32 = 0
+            for o in octets {
+                guard (1...3).contains(o.count), let n = UInt32(o), n <= 255,
+                      !(o.count > 1 && o.first == "0") else { return .failure(.ipv4) }
+                value = value << 8 | n
+            }
+            var prefix = 32
+            if parts.count == 2 {
+                guard let p = Int(parts[1]), (0...32).contains(p), !parts[1].isEmpty else { return .failure(.ipv4) }
+                prefix = p
+            }
+            guard prefix >= 8 else { return .failure(.tooBroad) }
+            let mask: UInt32 = prefix == 32 ? .max : ~(UInt32.max >> UInt32(prefix))
+            let net = value & mask
+            let s = [24, 16, 8, 0].map { String((net >> UInt32($0)) & 0xFF) }.joined(separator: ".")
+            return .success(.ipv4(network: s, prefix: prefix))
+        }
+
+        guard !t.contains("/"), t.count <= 253 else { return .failure(.domain) }
+        let labels = t.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return .failure(.domain) }
+        for l in labels {
+            guard (1...63).contains(l.count), l.first != "-", l.last != "-" else { return .failure(.domain) }
+        }
+        return .success(.domain(t))
+    }
+}
+
+nonisolated enum DirectEntryError: Error, Equatable, Sendable {
+    case empty, characters, ipv4, tooBroad, domain
+
+    var message: String {
+        switch self {
+        case .empty:      return "Type a domain or an IPv4 network."
+        case .characters: return "Use only letters, digits, dots, hyphens and a / for networks."
+        case .ipv4:       return "Not a valid IPv4 address or network, e.g. 10.20.0.0/16."
+        case .tooBroad:   return "Networks wider than /8 would bypass too much of the internet."
+        case .domain:     return "Not a valid domain, e.g. corp.example or *.corp.example."
+        }
+    }
+}
+
 enum ProxyManager {
 
     /// Destinations that never go through the proxy: this Mac, the local
@@ -52,9 +132,14 @@ enum ProxyManager {
         ["localhost", "::1", "fd7a:115c:a1e0::/48"]        // last: Tailscale IPv6
         + bypassIPv4Ranges.map { "\($0.network)/\($0.prefix)" }
         + bypassDomainSuffixes.map { "*.\($0)" }
-    nonisolated private static let bypassDomains = bypassList.joined(separator: " ")
+    /// The built-in list followed by the user's entries, without duplicates.
+    nonisolated static func bypassList(extra: [DirectDestination]) -> [String] {
+        var seen = Set<String>()
+        return (bypassList + extra.flatMap(\.systemExceptions)).filter { seen.insert($0).inserted }
+    }
 
-    nonisolated static func enable(proxy: ProxyConfig, pacURL: String? = nil) async throws {
+    nonisolated static func enable(proxy: ProxyConfig, pacURL: String? = nil,
+                                   extraBypass: [DirectDestination] = []) async throws {
         // Strict input validation: proxy.host and proxy.port are interpolated
         // into a shell script executed as root. Without validation, a host like
         // `127.0.0.1; rm -rf ~` or `$(whoami)` would execute arbitrary commands
@@ -72,7 +157,7 @@ enum ProxyManager {
         if pacURL == nil,
            let current = await currentProxy(),
            current.host == proxy.host && current.port == proxy.port,
-           await currentExceptions() == bypassList {
+           await currentExceptions() == bypassList(extra: extraBypass) {
             return
         }
 
@@ -92,11 +177,14 @@ enum ProxyManager {
               networksetup -setautoproxystate "$svc" on
         """ } ?? ""
 
+        // Each entry single-quoted: they are validated to letters, digits,
+        // dots, hyphens, colons, * and /, quoting is a second barrier.
+        let bypassArgs = bypassList(extra: extraBypass).map { "'\($0)'" }.joined(separator: " ")
         let shell = """
         networksetup -listallnetworkservices | tail -n +2 | grep -v '^\\*' | while IFS= read -r svc; do
           networksetup -setwebproxy "$svc" \(proxy.host) \(proxy.port)
           networksetup -setwebproxystate "$svc" on
-          networksetup -setproxybypassdomains "$svc" \(bypassDomains)
+          networksetup -setproxybypassdomains "$svc" \(bypassArgs)
         \(httpsBlock)
         \(pacBlock)
         done
