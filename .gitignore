@@ -37,7 +37,8 @@ build/bundle-bin/
 /test-results-*.txt
 
 # VitePress (docs site)
-docs/node_modules/
+# No trailing slash: a symlink named node_modules must be ignored too.
+docs/node_modules
 docs/.vitepress/cache/
 docs/.vitepress/dist/
 docs/.vitepress/.temp/
