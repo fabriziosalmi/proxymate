@@ -46,6 +46,10 @@ nonisolated final class BeaconingDetector: @unchecked Sendable {
         let path: String
         let intervalSeconds: Double
         let consecutiveCount: Int
+        /// True for the detection that first crossed the threshold; later
+        /// beacons of the same pattern are reported with false, so they can
+        /// still be blocked without raising a new alert each time.
+        var firstAlert: Bool = true
     }
 
     func configure(_ s: BeaconingSettings) {
@@ -54,9 +58,8 @@ nonisolated final class BeaconingDetector: @unchecked Sendable {
 
     /// Record a request and check for beaconing. Returns a detection if
     /// the threshold is met.
-    func record(host: String, path: String) -> Detection? {
+    func record(host: String, path: String, now: Date = Date()) -> Detection? {
         let key = "\(host.lowercased())|\(path)"
-        let now = Date()
 
         return queue.sync { () -> Detection? in
             guard settings.enabled else { return nil }
@@ -85,6 +88,7 @@ nonisolated final class BeaconingDetector: @unchecked Sendable {
             guard interval >= settings.minIntervalSeconds &&
                   interval <= settings.maxIntervalSeconds else {
                 tracker.consecutiveMatches = 0
+                tracker.alerted = false
                 trackers[key] = tracker
                 return nil
             }
@@ -99,9 +103,10 @@ nonisolated final class BeaconingDetector: @unchecked Sendable {
                     tracker.consecutiveMatches += 1
                     tracker.intervals.append(interval)
                 } else {
-                    // Reset — interval changed significantly
+                    // Reset: the interval changed, so this is a new pattern.
                     tracker.consecutiveMatches = 1
                     tracker.intervals = [interval]
+                    tracker.alerted = false
                 }
             }
 
@@ -112,14 +117,18 @@ nonisolated final class BeaconingDetector: @unchecked Sendable {
 
             trackers[key] = tracker
 
-            if tracker.consecutiveMatches >= settings.minConsecutive && !tracker.alerted {
+            // Report every beacon of a detected pattern, so a Block action
+            // blocks all of them; only the first one is a new alert.
+            if tracker.consecutiveMatches >= settings.minConsecutive {
+                let first = !tracker.alerted
                 tracker.alerted = true
                 trackers[key] = tracker
                 let avgInterval = tracker.intervals.suffix(settings.minConsecutive)
                     .reduce(0, +) / Double(settings.minConsecutive)
                 return Detection(host: host, path: path,
                                  intervalSeconds: avgInterval,
-                                 consecutiveCount: tracker.consecutiveMatches)
+                                 consecutiveCount: tracker.consecutiveMatches,
+                                 firstAlert: first)
             }
 
             return nil

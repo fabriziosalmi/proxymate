@@ -121,7 +121,7 @@ nonisolated final class AgentLoopBreaker: @unchecked Sendable {
                 }
                 if times.count >= settings.identicalThreshold {
                     return LoopDetection(kind: .identicalLoop, severity: .warn, host: h,
-                                          detail: "Identical request body repeated \(times.count)x in \(settings.identicalWindowSeconds)s — possible stuck agent (hash: \(hash))",
+                                          detail: "Identical request body repeated \(times.count)x in \(settings.identicalWindowSeconds)s: possible stuck agent (hash: \(hash))",
                                           count: times.count)
                 }
             }
@@ -140,7 +140,7 @@ nonisolated final class AgentLoopBreaker: @unchecked Sendable {
             }
             if hostTimes.count >= settings.rapidFireThreshold {
                 return LoopDetection(kind: .rapidFire, severity: .warn, host: h,
-                                      detail: "\(hostTimes.count) requests to \(h) in \(settings.rapidFireWindowSeconds)s — possible runaway agent",
+                                      detail: "\(hostTimes.count) requests to \(h) in \(settings.rapidFireWindowSeconds)s: possible runaway agent",
                                       count: hostTimes.count)
             }
 
@@ -161,15 +161,17 @@ nonisolated final class AgentLoopBreaker: @unchecked Sendable {
                 }
                 if times.count >= settings.mcpRepeatThreshold {
                     return LoopDetection(kind: .mcpLoop, severity: .warn, host: h,
-                                          detail: "MCP \(method) repeated \(times.count)x in \(settings.mcpWindowSeconds)s — possible tool loop",
+                                          detail: "MCP \(method) repeated \(times.count)x in \(settings.mcpWindowSeconds)s: possible tool loop",
                                           count: times.count)
                 }
             }
 
-            // 4. Cost runaway — always blocks (this is a hard safety cap)
-            if cost > 0 {
-                costHistory.append((now, cost))
-                costHistory = costHistory.filter { now.timeIntervalSince($0.0) < 60 }
+            // 4. Cost runaway: a hard cap. The app records cost after each
+            // response with recordCost(_:), so the check reads the history
+            // on every request, not only when a cost is passed in here.
+            if cost > 0 { costHistory.append((now, cost)) }
+            costHistory = costHistory.filter { now.timeIntervalSince($0.0) < 60 }
+            if !costHistory.isEmpty {
                 let minuteCost = costHistory.reduce(0) { $0 + $1.1 }
                 if settings.maxCostPerMinuteUSD > 0 && minuteCost >= settings.maxCostPerMinuteUSD {
                     trip(host: h)

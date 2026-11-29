@@ -89,4 +89,49 @@ final class CacheTests: XCTestCase {
     func testParseInvalidDate() {
         XCTAssertNil(CacheManager.parseHTTPDate("not a date"))
     }
+
+    // MARK: - What may be stored (shared cache rules)
+
+    private func storeAndLookup(requestHeaders: String, responseHeaders: String, body: Data) -> Bool {
+        var settings = CacheSettings(); settings.enabled = true
+        CacheManager.shared.configure(settings)
+        let url = "http://cache-rules.test/\(UUID().uuidString)"
+        CacheManager.shared.store(method: "GET", url: url, requestHeaders: requestHeaders,
+                                  statusLine: "HTTP/1.1 200 OK", responseHeaders: responseHeaders, body: body)
+        return CacheManager.shared.lookup(method: "GET", url: url, requestHeaders: "Host: cache-rules.test") != nil
+    }
+
+    private let fiveBytes = Data("hello".utf8)
+
+    func testCompleteResponseIsStored() {
+        XCTAssertTrue(storeAndLookup(requestHeaders: "Host: cache-rules.test",
+                                     responseHeaders: "Content-Length: 5\r\nCache-Control: max-age=60", body: fiveBytes))
+    }
+
+    /// RFC 9111 3.5: a shared cache must not reuse a response to a request
+    /// with Authorization unless the response allows it.
+    func testResponseToAuthorizedRequestIsNotStored() {
+        XCTAssertFalse(storeAndLookup(requestHeaders: "Host: cache-rules.test\r\nAuthorization: Bearer secret",
+                                      responseHeaders: "Content-Length: 5\r\nCache-Control: max-age=60", body: fiveBytes))
+        XCTAssertTrue(storeAndLookup(requestHeaders: "Host: cache-rules.test\r\nAuthorization: Bearer secret",
+                                     responseHeaders: "Content-Length: 5\r\nCache-Control: public, max-age=60", body: fiveBytes))
+    }
+
+    /// A page fetched with the user's cookies is often personalised without
+    /// Vary: Cookie; another app asking for the same URL must not get it.
+    func testResponseToCookieRequestIsNotStoredByDefault() {
+        XCTAssertFalse(storeAndLookup(requestHeaders: "Host: cache-rules.test\r\nCookie: sid=abc",
+                                      responseHeaders: "Content-Length: 5\r\nCache-Control: max-age=60", body: fiveBytes))
+    }
+
+    func testTruncatedResponseIsNotStored() {
+        XCTAssertFalse(storeAndLookup(requestHeaders: "Host: cache-rules.test",
+                                      responseHeaders: "Content-Length: 100\r\nCache-Control: max-age=60", body: fiveBytes))
+        XCTAssertFalse(storeAndLookup(requestHeaders: "Host: cache-rules.test",
+                                      responseHeaders: "Transfer-Encoding: chunked\r\nCache-Control: max-age=60",
+                                      body: Data("5\r\nhello\r\n".utf8)))
+        XCTAssertTrue(storeAndLookup(requestHeaders: "Host: cache-rules.test",
+                                     responseHeaders: "Transfer-Encoding: chunked\r\nCache-Control: max-age=60",
+                                     body: Data("5\r\nhello\r\n0\r\n\r\n".utf8)))
+    }
 }

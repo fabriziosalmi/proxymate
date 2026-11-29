@@ -151,31 +151,33 @@ nonisolated final class BlacklistManager: @unchecked Sendable {
                  completion: @escaping @Sendable (Result<Int, Error>) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
-            guard let url = URL(string: source.url) else {
+            guard let url = URL(string: source.url), Self.isAllowedFeedURL(url) else {
                 completion(.failure(BLError.invalidURL))
                 return
             }
             let task = self.directSession.dataTask(with: url) { [weak self] data, response, error in
                 guard let self else { return }
                 self.queue.async {
-                    if let error {
-                        // Fall back to cache
-                        let count = self.loadFromDisk(source: source)
-                        if count > 0 {
-                            completion(.success(count))
-                        } else {
-                            completion(.failure(error))
-                        }
-                        return
+                    // On any failure keep blocking with the cached copy, but
+                    // report the failure: a cache hit is not a fresh list.
+                    func fail(_ e: Error) {
+                        self.loadFromDisk(source: source)
+                        completion(.failure(e))
+                    }
+                    if let error { fail(error); return }
+                    if let problem = Self.checkDownload(response: response, byteCount: data?.count ?? 0) {
+                        fail(problem); return
                     }
                     guard let data,
                           let text = String(data: data, encoding: .utf8) else {
-                        completion(.failure(BLError.parseError))
-                        return
+                        fail(BLError.parseError); return
                     }
 
                     let entries = Self.parse(text: text, format: source.format)
                     let count = entries.domains.count + entries.ips.count
+                    // An error page or a changed format parses to nothing;
+                    // do not overwrite the cache with it.
+                    guard count > 0 else { fail(BLError.noEntries); return }
 
                     self.install(sourceID: source.id, domains: entries.domains, ips: entries.ips)
 
@@ -377,13 +379,40 @@ nonisolated final class BlacklistManager: @unchecked Sendable {
         return entries.domains.count + ipEntries.ips.count
     }
 
-    enum BLError: LocalizedError {
+    /// HTTPS only; plain HTTP is accepted for loopback (local lists, tests),
+    /// since a list fetched over HTTP elsewhere can be altered in transit.
+    static func isAllowedFeedURL(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case "https": return url.host != nil
+        case "http": return ["127.0.0.1", "localhost", "::1"].contains(url.host ?? "")
+        default: return false
+        }
+    }
+
+    static let maxFeedBytes = 64 * 1024 * 1024
+
+    /// Rejects a response that is not a 2xx or is larger than maxFeedBytes.
+    static func checkDownload(response: URLResponse?, byteCount: Int) -> BLError? {
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            return .httpStatus(http.statusCode)
+        }
+        if byteCount > maxFeedBytes { return .tooLarge(byteCount) }
+        return nil
+    }
+
+    enum BLError: LocalizedError, Equatable {
         case invalidURL
         case parseError
+        case httpStatus(Int)
+        case tooLarge(Int)
+        case noEntries
         var errorDescription: String? {
             switch self {
-            case .invalidURL: return "Invalid blacklist URL"
+            case .invalidURL: return "Invalid blacklist URL (HTTPS required)"
             case .parseError: return "Failed to parse blacklist"
+            case .httpStatus(let c): return "Server answered HTTP \(c)"
+            case .tooLarge(let n): return "List is too large (\(n / 1_048_576) MB, limit 64 MB)"
+            case .noEntries: return "No entries found in the downloaded list"
             }
         }
     }

@@ -20,6 +20,8 @@ nonisolated final class SOCKS5Listener: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "proxymate.socks5", qos: .userInitiated)
     private var listener: NWListener?
+    /// Set by stop(), cleared by start(); a pending bind retry checks it.
+    private var stopped = false
     private var rulesSnapshot: [WAFRule] = []
     private var allowlistSnapshot: [AllowEntry] = []
     private var blacklistSourcesSnapshot: [BlacklistSource] = []
@@ -32,46 +34,79 @@ nonisolated final class SOCKS5Listener: @unchecked Sendable {
                blacklistSources: [BlacklistSource]) {
         queue.async { [weak self] in
             guard let self else { return }
-            self.stop()
+            // Cancel the previous listener here, on the queue. Calling stop()
+            // only queued the cancel, which then ran after the new listener
+            // was assigned below and shut it down: SOCKS5 never accepted.
+            self.stopLocked()
+            self.stopped = false
             self.rulesSnapshot = rules
             self.allowlistSnapshot = allowlist
             self.blacklistSourcesSnapshot = blacklistSources
 
-            let params = NWParameters.tcp
-            params.allowLocalEndpointReuse = true
-            guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-                onEvent?(.log(.error, "SOCKS5: invalid port \(port)"))
-                return
-            }
-            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
-            let l: NWListener
-            do {
-                l = try NWListener(using: params)
-            } catch {
-                // Port already bound (another proxymate instance, or a
-                // foreign process). Surface this — before today the toggle
-                // stayed green with no listener running.
-                onEvent?(.log(.error, "SOCKS5 bind on :\(port) failed: \(error.localizedDescription)"))
-                return
-            }
-            l.newConnectionHandler = { [weak self] conn in
-                self?.handleClient(conn)
-            }
-            l.stateUpdateHandler = { [weak self] state in
-                if case .ready = state, let p = l.port?.rawValue {
-                    self?.onEvent?(.log(.info, "SOCKS5 listening on 127.0.0.1:\(p)"))
-                }
-            }
-            self.listener = l
-            l.start(queue: self.queue)
+            self.listen(port: port, attempt: 1)
         }
+    }
+
+    /// Binds and starts the listener. Must run on `queue`. A restart on the
+    /// same port can race the previous socket's close and fail with
+    /// EADDRINUSE, so that case is retried a few times.
+    private func listen(port: UInt16, attempt: Int) {
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            onEvent?(.log(.error, "SOCKS5: invalid port \(port)"))
+            return
+        }
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+        let l: NWListener
+        do {
+            l = try NWListener(using: params)
+        } catch {
+            onEvent?(.log(.error, "SOCKS5 bind on :\(port) failed: \(error.localizedDescription)"))
+            return
+        }
+        l.newConnectionHandler = { [weak self] conn in
+            self?.handleClient(conn)
+        }
+        l.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                if let p = l.port?.rawValue {
+                    self.onEvent?(.log(.info, "SOCKS5 listening on 127.0.0.1:\(p)"))
+                }
+            case .failed(let error):
+                l.cancel()
+                guard self.listener === l else { return }
+                self.listener = nil
+                if case .posix(.EADDRINUSE) = error, attempt < 5 {
+                    self.queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                        // Skip if stop() or another start() ran meanwhile.
+                        guard let self, self.listener == nil, !self.stopped else { return }
+                        self.listen(port: port, attempt: attempt + 1)
+                    }
+                } else {
+                    self.onEvent?(.log(.error, "SOCKS5 listener on :\(port) failed: \(error.localizedDescription)"))
+                }
+            default:
+                break
+            }
+        }
+        listener = l
+        l.start(queue: queue)
     }
 
     func stop() {
         queue.async { [weak self] in
-            self?.listener?.cancel()
-            self?.listener = nil
+            self?.stopped = true
+            self?.stopLocked()
         }
+    }
+
+    /// Must run on `queue`.
+    private func stopLocked() {
+        listener?.cancel()
+        listener = nil
     }
 
     func updateRules(_ r: [WAFRule]) { queue.async { [weak self] in self?.rulesSnapshot = r } }
@@ -157,7 +192,9 @@ nonisolated final class SOCKS5Listener: @unchecked Sendable {
 
     private func connectAndRelay(client: NWConnection, host: String, port: UInt16) {
         // WAF / allowlist / blacklist checks
-        let isAllowed = AllowlistMatcher.isAllowed(host: host, port: Int(port), entries: allowlistSnapshot)
+        // Port and protocol are not part of an entry any more (the HTTP path
+        // never checked them); SOCKS5 matches the same way.
+        let isAllowed = AllowlistMatcher.isAllowed(host: host, port: nil, entries: allowlistSnapshot)
 
         if !isAllowed {
             if let hit = rulesSnapshot.first(where: {
@@ -165,12 +202,14 @@ nonisolated final class SOCKS5Listener: @unchecked Sendable {
             }) {
                 let label = hit.name.isEmpty ? hit.pattern : hit.name
                 onEvent?(.blocked(host: host, ruleName: "SOCKS5: \(label)"))
+                onEvent?(.denied)
                 sendReply(client, rep: 0x02) // connection not allowed
                 return
             }
             if let hit = BlacklistManager.shared.lookup(host: host, enabledSources: blacklistSourcesSnapshot) {
                 onEvent?(.blacklisted(host: host, sourceName: "SOCKS5: \(hit.sourceName)",
                                        category: hit.category.rawValue))
+                onEvent?(.denied)
                 sendReply(client, rep: 0x02)
                 return
             }

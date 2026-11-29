@@ -45,12 +45,19 @@ nonisolated final class PoolRouter: @unchecked Sendable {
 
     // MARK: - Configuration
 
+    /// The pool that receives every request not matched by an override:
+    /// the one marked default, otherwise the first. Any pool takes traffic
+    /// away from the selected quick proxy, so the UI names this one.
+    nonisolated static func trafficPool(in pools: [UpstreamPool]) -> UpstreamPool? {
+        pools.first(where: { $0.isDefault }) ?? pools.first
+    }
+
     func configure(pools: [UpstreamPool], overrides: [PoolOverride]) {
         queue.async { [weak self] in
             guard let self else { return }
             self.pools = Dictionary(uniqueKeysWithValues: pools.map { ($0.id, $0) })
             self.overrides = overrides
-            self.defaultPoolId = pools.first(where: { $0.isDefault })?.id ?? pools.first?.id
+            self.defaultPoolId = Self.trafficPool(in: pools)?.id
 
             // Initialize health for new members
             for pool in pools {
@@ -207,7 +214,7 @@ nonisolated final class PoolRouter: @unchecked Sendable {
     }
 
     private func performHealthCheck(member: PoolMember, config: HealthCheckConfig) {
-        guard let port = NWEndpoint.Port(rawValue: UInt16(member.port)) else { return }
+        guard let p16 = UInt16(exactly: member.port), let port = NWEndpoint.Port(rawValue: p16) else { return }
         // If a previous probe is still running for this member, replace it.
         inflightChecks[member.id]?.cancel()
 

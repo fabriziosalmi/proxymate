@@ -128,6 +128,14 @@ nonisolated struct PrivacySettings: Codable, Hashable, Sendable {
         "_tt_",
         "_uet",
     ]
+
+    /// Underscore entries are prefixes (_ga matches _ga_ABC123); the
+    /// others are whole names, so "fr" (Facebook) does not also strip
+    /// "frontend_session".
+    static func isTrackingCookie(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return trackingCookiePrefixes.contains { $0.hasPrefix("_") ? n.hasPrefix($0) : n == $0 }
+    }
 }
 
 // MARK: - Blacklist Sources
@@ -141,6 +149,8 @@ nonisolated struct BlacklistSource: Identifiable, Codable, Hashable, Sendable {
     var enabled: Bool = true
     var lastUpdated: Date?
     var entryCount: Int = 0
+    /// Why the last download failed; nil after a successful one.
+    var lastError: String?
 
     enum BlacklistCategory: String, Codable, CaseIterable, Identifiable, Sendable {
         case torExits    = "TOR Exits"

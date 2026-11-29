@@ -98,7 +98,9 @@ nonisolated final class CacheManager: @unchecked Sendable {
             guard let entry = entries[key] else {
                 // L1 miss → try L2 disk cache
                 if let l2 = DiskCache.shared.lookup(key: key) {
-                    _stats.hits += 1
+                    // An L1 miss served by L2: DiskCache counts the hit,
+                    // so L1 counts its miss instead of a second hit.
+                    _stats.misses += 1
                     return l2
                 }
                 _stats.misses += 1
@@ -107,7 +109,9 @@ nonisolated final class CacheManager: @unchecked Sendable {
             if entry.isExpired {
                 remove(key: key)
                 if let l2 = DiskCache.shared.lookup(key: key) {
-                    _stats.hits += 1
+                    // An L1 miss served by L2: DiskCache counts the hit,
+                    // so L1 counts its miss instead of a second hit.
+                    _stats.misses += 1
                     return l2
                 }
                 _stats.misses += 1
@@ -160,6 +164,19 @@ nonisolated final class CacheManager: @unchecked Sendable {
         if cc.noStore && s.honorNoStore { return }
         if cc.private_ { return }
 
+        // This cache is shared by every app on the Mac. RFC 9111 3.5: do not
+        // reuse a response to a request with Authorization unless the
+        // response allows it. A request with Cookie is treated the same way
+        // unless authenticated caching is on: sites often personalise a
+        // page by cookie without sending Vary: Cookie.
+        let reqMap = Self.parseHeaderMap(requestHeaders)
+        let sharedOK = cc.public_ || cc.sMaxAge != nil
+        if reqMap["authorization"] != nil && !sharedOK { return }
+        if reqMap["cookie"] != nil && !sharedOK && !s.cacheAuthenticated { return }
+
+        // A body cut short (upstream closed early) must not be stored.
+        guard Self.isComplete(responseHeaders: respMap, body: body) else { return }
+
         // Status code check
         let statusCode = Self.extractStatusCode(statusLine)
         guard [200, 301, 302, 304, 307, 308].contains(statusCode) else { return }
@@ -183,7 +200,6 @@ nonisolated final class CacheManager: @unchecked Sendable {
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
             .filter { !$0.isEmpty }
-        let reqMap = Self.parseHeaderMap(requestHeaders)
         var varyValues: [String: String] = [:]
         for field in varyFields { varyValues[field] = reqMap[field] ?? "" }
 
@@ -217,9 +233,12 @@ nonisolated final class CacheManager: @unchecked Sendable {
             self._stats.currentEntries = self.entries.count
             self._stats.currentSizeMB = Double(self.currentSizeBytes) / (1024 * 1024)
 
-            // Also store to L2 disk cache
-            DiskCache.shared.store(key: key, statusLine: statusLine,
-                                    headers: responseHeaders, body: body, maxAge: maxAge)
+            // Also store to L2 disk cache. L2 lookups do not compare Vary
+            // values, so a response that varies stays in L1 only.
+            if varyFields.isEmpty {
+                DiskCache.shared.store(key: key, statusLine: statusLine,
+                                        headers: responseHeaders, body: body, maxAge: maxAge)
+            }
         }
     }
 
@@ -319,6 +338,19 @@ nonisolated final class CacheManager: @unchecked Sendable {
             }
         }
         return cc
+    }
+
+    /// True when the body is all of the response: its length equals
+    /// Content-Length, or a chunked body ends with the last chunk. A body
+    /// delimited only by the connection closing cannot be proven complete.
+    static func isComplete(responseHeaders h: [String: String], body: Data) -> Bool {
+        if let te = h["transfer-encoding"], te.lowercased().contains("chunked") {
+            return body.count >= 5 && body.suffix(5) == Data("0\r\n\r\n".utf8)
+        }
+        if let cl = h["content-length"].flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }) {
+            return body.count == cl
+        }
+        return false
     }
 
     static func extractStatusCode(_ statusLine: String) -> Int {

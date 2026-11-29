@@ -100,7 +100,7 @@ struct ContentView: View {
             Divider()
             content
                 .frame(minHeight: 380, maxHeight: 500)
-            CommunityBar()
+            CommunityBar(onQuit: requestQuit)
         }
         .frame(width: 420)
         .animation(.easeInOut(duration: 0.15), value: tab)
@@ -127,6 +127,12 @@ struct ContentView: View {
         }
     }
 
+    /// Quit asks first while the proxy is on, then quits through the normal
+    /// cleanup (system proxy restored, sidecars stopped).
+    private func requestQuit() {
+        if state.isEnabled { showQuitConfirm = true } else { NSApplication.shared.terminate(nil) }
+    }
+
     /// Hidden buttons that capture keyboard shortcuts within the popover.
     @ViewBuilder
     private var shortcuts: some View {
@@ -147,6 +153,8 @@ struct ContentView: View {
                 .keyboardShortcut("6", modifiers: .command)
             Button("") { tab = .privacy }
                 .keyboardShortcut("7", modifiers: .command)
+            Button("") { requestQuit() }
+                .keyboardShortcut("q", modifiers: .command)
         }
         .frame(width: 0, height: 0)
         .opacity(0)
@@ -174,7 +182,8 @@ struct ContentView: View {
                         .foregroundStyle(.tertiary)
                 }
                 Text(state.isEnabled
-                     ? "Active • \(state.selectedProxy?.name ?? "—")"
+                     ? (PoolRouter.trafficPool(in: state.pools).map { "Active • Pool \($0.name)" }
+                        ?? "Active • \(state.selectedProxy?.name ?? "—")")
                      : "Disabled")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -201,7 +210,8 @@ struct ContentView: View {
                         .background(Color.red, in: RoundedRectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
-                .help("KILLSWITCH — immediately stop proxy and restore network")
+                .help("Killswitch: stop the proxy now and restore direct connections")
+                .accessibilityLabel("Killswitch: stop the proxy now")
             }
             Toggle("", isOn: Binding(
                 get: { state.isEnabled },
@@ -210,6 +220,7 @@ struct ContentView: View {
             .toggleStyle(.switch)
             .labelsHidden()
             .disabled(state.selectedProxy == nil || state.isBusy)
+            .help(state.selectedProxy == nil ? "Add or select a proxy first" : (state.isEnabled ? "Turn Proxymate off" : "Turn Proxymate on"))
             .accessibilityLabel("Toggle Proxy")
             .accessibilityValue(state.isEnabled ? "On" : "Off")
         }
@@ -220,25 +231,30 @@ struct ContentView: View {
 
     private var tabBar: some View {
         HStack(spacing: 0) {
-            ForEach(Tab.allCases) { t in
+            ForEach(Array(Tab.allCases.enumerated()), id: \.element) { index, t in
                 Button {
                     tab = t
                 } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: t.systemImage)
-                            .font(.caption2)
-                        Text(t.rawValue).font(.system(size: 9))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .foregroundStyle(tab == t ? Color.accentColor : .secondary)
-                    .contentShape(Rectangle())
+                    // Icon only: the name and shortcut are in the tooltip
+                    // and the accessibility label.
+                    Image(systemName: t.systemImage)
+                        .font(.system(size: 16, weight: tab == t ? .semibold : .regular))
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .foregroundStyle(tab == t ? Color.accentColor : .secondary)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(tab == t ? Color.accentColor.opacity(0.14) : .clear)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help("\(t.rawValue)  ⌘\(index + 1)")
                 .accessibilityLabel("\(t.rawValue) tab")
                 .accessibilityAddTraits(tab == t ? .isSelected : [])
             }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
     }
 
     // MARK: - Content router
@@ -314,6 +330,8 @@ struct QuickProxiesSection: View {
                         ProxyRow(proxy: p, isSelected: p.id == state.selectedProxyID)
                             .contentShape(Rectangle())
                             .onTapGesture { state.select(p.id) }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint("Use this proxy")
                             .contextMenu {
                                 Button("Use this proxy") { state.select(p.id) }
                                 Button("Create Pool from this") {
@@ -335,8 +353,6 @@ struct QuickProxiesSection: View {
                     Label("Add", systemImage: "plus")
                 }.buttonStyle(.borderless)
                 Spacer()
-                Button("Quit") { NSApplication.shared.terminate(nil) }
-                    .buttonStyle(.borderless).foregroundStyle(.secondary)
             }
             .padding(8)
         }
@@ -358,7 +374,7 @@ struct QuickProxiesSection: View {
             }
             Button("Cancel", role: .cancel) { pendingDelete = nil }
         } message: { proxy in
-            Text("\(proxy.host):\(proxy.port) — this action can't be undone.")
+            Text("\(proxy.host):\(proxy.port). This action can't be undone.")
         }
     }
 }
@@ -380,7 +396,7 @@ struct PoolsSection: View {
                     Image(systemName: "square.stack.3d.up")
                         .font(.title2).foregroundStyle(.secondary)
                     Text("No pools configured").foregroundStyle(.secondary)
-                    Text("Pools enable multi-upstream routing with failover, load balancing, and health checks.")
+                    Text("A pool routes traffic through its upstream proxy. The app adds a pool with one member, so it has no failover yet. While any pool exists, traffic goes through it instead of the quick proxy.")
                         .font(.caption2).foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center).padding(.horizontal, 20)
                     Spacer()
@@ -406,7 +422,7 @@ struct PoolsSection: View {
                         // Override chain
                         if !state.poolOverrides.isEmpty {
                             Text("ROUTING OVERRIDES")
-                                .font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                                .font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                                 .padding(.horizontal, 12).padding(.top, 8)
                             ForEach(state.poolOverrides) { ov in
                                 OverrideRow(override: ov,
@@ -433,7 +449,7 @@ struct PoolsSection: View {
                     }.buttonStyle(.borderless)
                 }
                 Spacer()
-                Text(verbatim: "\(state.pools.count) pools")
+                Text(verbatim: state.pools.count == 1 ? "1 pool" : "\(state.pools.count) pools")
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(8)
@@ -473,7 +489,7 @@ private struct PoolsConfirmations: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) { pendingPoolDelete = nil }
             } message: { pool in
-                Text("\(pool.members.count) member(s) — routing overrides referencing this pool will also break.")
+                Text("\(pool.members.count) member(s). Routing overrides that use this pool are deleted too.")
             }
             .confirmationDialog("Delete routing override?",
                                 isPresented: Binding(
@@ -526,7 +542,7 @@ struct AddOverrideSheet: View {
                 TextField("*.github.com", text: $pattern)
                     .textFieldStyle(.roundedBorder)
                 Text("Route to Pool").font(.caption).foregroundStyle(.secondary)
-                Picker("", selection: $selectedPoolId) {
+                Picker("Route to pool", selection: $selectedPoolId) {
                     Text("Select...").tag(nil as UUID?)
                     ForEach(pools) { Text($0.name).tag($0.id as UUID?) }
                 }
@@ -560,8 +576,8 @@ struct PACSection: View {
                 HStack {
                     Text("Enable PAC Server").font(.caption)
                     Spacer()
-                    Toggle("", isOn: pacBinding(\.enabled))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("Enable PAC Server", isOn: pacBinding(\.enabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 }
 
                 if state.pacSettings.enabled {
@@ -571,7 +587,7 @@ struct PACSection: View {
                     HStack {
                         Text("PAC Port").font(.caption)
                         Spacer()
-                        TextField("", value: pacBinding(\.port), format: .number)
+                        TextField("PAC port", value: pacBinding(\.port), format: .number)
                             .textFieldStyle(.roundedBorder).frame(width: 70).font(.caption)
                     }
 
@@ -581,7 +597,7 @@ struct PACSection: View {
 
                     if state.pacSettings.mode == .smartBypass {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("DIRECT BYPASS").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                            Text("DIRECT BYPASS").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                             Text("Domains in your Allowlist (Rules → Allow tab) will bypass the proxy entirely via PAC DIRECT.")
                                 .font(.caption2).foregroundStyle(.tertiary)
                             let directCount = state.allowlist.filter(\.enabled).filter { !$0.pattern.contains("/") }.count
@@ -600,7 +616,7 @@ struct PACSection: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("APP COMPATIBILITY").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                        Text("APP COMPATIBILITY").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                         CompatRow(app: "Safari", works: true)
                         CompatRow(app: "Chrome / Edge", works: true)
                         CompatRow(app: "Electron (Slack, VSCode)", works: true)
@@ -641,6 +657,7 @@ struct CompatRow: View {
 }
 
 struct PoolRow: View {
+    @EnvironmentObject var state: AppState
     let pool: UpstreamPool
     let health: [UUID: MemberHealth]
 
@@ -652,18 +669,19 @@ struct PoolRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(pool.name)
-                        .font(.system(.body, design: .rounded).weight(.medium))
-                    if pool.isDefault {
-                        Text("DEFAULT")
-                            .font(.system(size: 8, weight: .bold))
+                        .font(.callout)
+                    if pool.id == PoolRouter.trafficPool(in: state.pools)?.id {
+                        Text("IN USE")
+                            .font(.caption2.weight(.medium))
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(.yellow.opacity(0.2), in: RoundedRectangle(cornerRadius: 3))
                             .foregroundStyle(.yellow)
+                            .help("Receives every request that no routing override sends elsewhere. While any pool exists, the quick proxy is not used.")
                     }
                 }
                 HStack(spacing: 6) {
                     Text(pool.strategy.rawValue)
-                    Text(verbatim: "• \(pool.members.count) members")
+                    Text(verbatim: pool.members.count == 1 ? "• 1 member" : "• \(pool.members.count) members")
                     let healthy = pool.members.filter { health[$0.id]?.isHealthy ?? true }.count
                     Text(verbatim: "• \(healthy)/\(pool.members.count) healthy")
                         .foregroundStyle(healthy == pool.members.count ? .green : .orange)
@@ -698,13 +716,11 @@ struct AddPoolSheet: View {
                 TextField("8080", text: $port)
                     .textFieldStyle(.roundedBorder)
                 Text("Strategy").font(.caption).foregroundStyle(.secondary)
-                Picker("", selection: $strategy) {
+                Picker("Strategy", selection: $strategy) {
                     ForEach(UpstreamPool.Strategy.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden()
             }
-            Text("You can add more members after creation via right-click.")
-                .font(.caption2).foregroundStyle(.tertiary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -722,6 +738,10 @@ struct AddPoolSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!InputValidator.isValidHost(host) || !InputValidator.isValidPort(port))
             }
+            if !host.isEmpty && (!InputValidator.isValidHost(host) || !InputValidator.isValidPort(port)) {
+                Text("Enter a host name or IP address, and a port from 1 to 65535.")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
         }
         .padding(16).frame(width: 340)    }
 }
@@ -736,8 +756,8 @@ struct ProxyRow: View {
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(proxy.name)
-                    .font(.system(.body, design: .rounded).weight(.medium))
-                Text(verbatim: "\(proxy.host):\(proxy.port)\(proxy.applyToHTTPS ? " • HTTPS" : "")")
+                    .font(.callout)
+                Text(verbatim: "\(proxy.host):\(proxy.port)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -760,7 +780,6 @@ struct AddProxySheet: View {
     @State private var name = ""
     @State private var host = ""
     @State private var port = "8080"
-    @State private var https = true
     let onAdd: (ProxyConfig) -> Void
 
     var body: some View {
@@ -780,7 +799,8 @@ struct AddProxySheet: View {
                 TextField("8080", text: $port)
                     .textFieldStyle(.roundedBorder)
 
-                Toggle("Apply to HTTPS too", isOn: $https)
+                Text("The proxy carries both HTTP and HTTPS traffic.")
+                    .font(.caption2).foregroundStyle(.tertiary)
                     .padding(.top, 4)
             }
 
@@ -793,7 +813,7 @@ struct AddProxySheet: View {
                         name: name.isEmpty ? "Proxy" : name,
                         host: host.trimmingCharacters(in: .whitespaces),
                         port: Int(port) ?? 8080,
-                        applyToHTTPS: https
+                        applyToHTTPS: true
                     )
                     onAdd(p)
                     dismiss()
@@ -801,6 +821,10 @@ struct AddProxySheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(!InputValidator.isValidHost(host) || !InputValidator.isValidPort(port))
                 .disabled(host.isEmpty)
+            }
+            if !host.isEmpty && (!InputValidator.isValidHost(host) || !InputValidator.isValidPort(port)) {
+                Text("Enter a host name or IP address, and a port from 1 to 65535.")
+                    .font(.caption2).foregroundStyle(.orange)
             }
         }
         .padding(16)
@@ -837,26 +861,19 @@ struct LogsView: View {
                     .textFieldStyle(.plain)
                     .font(.caption)
 
-                ForEach([
-                    (nil as LogEntry.Level?, "All", Color.primary),
-                    (LogEntry.Level.info,    "I",   Color.blue),
-                    (LogEntry.Level.warn,    "W",   Color.orange),
-                    (LogEntry.Level.error,   "E",   Color.red)
-                ], id: \.1) { (level, label, color) in
-                    Button {
-                        levelFilter = levelFilter == level ? nil : level
-                    } label: {
-                        Text(label)
-                            .font(.system(.caption2, design: .monospaced).weight(.bold))
-                            .foregroundStyle(levelFilter == level ? .white : color)
-                            .frame(width: 20, height: 18)
-                            .background(
-                                levelFilter == level ? color : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 3)
-                            )
+                Picker("Level", selection: $levelFilter) {
+                    Text("All").tag(LogEntry.Level?.none)
+                    ForEach([LogEntry.Level.info, .warn, .error], id: \.self) { level in
+                        Label(level.displayName, systemImage: level.symbol)
+                            .labelStyle(.iconOnly)
+                            .tag(LogEntry.Level?.some(level))
                     }
-                    .buttonStyle(.plain)
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+                .help("Filter by level: all, info, warnings, errors")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
@@ -928,6 +945,7 @@ struct LogsView: View {
                 Text(verbatim: "\(filteredLogs.count)\(filteredLogs.count != state.logs.count ? " / \(state.logs.count)" : "") entries")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .help("The list keeps the last 500 entries. BLOCKED, BLACKLIST and AGENT lines appear once per host and rule, so this is not a count of blocks: see the Stats tab.")
                 Spacer()
                 Button("Clear") { confirmingClear = true }
                     .buttonStyle(.borderless)
@@ -947,7 +965,7 @@ struct LogsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Log history can't be recovered. Persistent disk logs are kept.")
+            Text("Clears the list. The log file on disk is kept, and its last 200 entries are shown again at the next launch.")
         }
     }
 }
@@ -969,13 +987,15 @@ struct LogRow: View, Equatable {
             Text(Self.formatter.string(from: entry.timestamp))
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(.tertiary)
-            Circle()
-                .fill(color)
-                .frame(width: 5, height: 5)
+            Image(systemName: entry.level.symbol)
+                .font(.caption2)
+                .foregroundStyle(color)
+                .accessibilityLabel(entry.level.displayName)
             Text(entry.message)
                 .font(.caption2)
                 .textSelection(.enabled)
                 .lineLimit(2)
+                .help(entry.message)
             Spacer(minLength: 0)
         }
         .padding(.vertical, 1)
@@ -993,152 +1013,234 @@ struct LogRow: View, Equatable {
 
 struct CommunityBar: View {
     @Environment(\.openURL) private var openURL
+    var onQuit: () -> Void = {}
 
     private let links: [(icon: String, label: String, url: String)] = [
-        ("star",              "Star",    "https://github.com/fabriziosalmi/proxymate"),
-        ("ant",               "Bug",     "https://github.com/fabriziosalmi/proxymate/issues/new?labels=bug&template=bug_report.yml"),
-        ("plus.bubble",       "Idea",    "https://github.com/fabriziosalmi/proxymate/issues/new?labels=enhancement&template=feature_request.yml"),
-        ("text.bubble",       "Discuss", "https://github.com/fabriziosalmi/proxymate/discussions"),
-        ("arrow.up.heart",    "Support", "https://github.com/sponsors/fabriziosalmi"),
+        ("star",              "Star on GitHub",    "https://github.com/fabriziosalmi/proxymate"),
+        ("ant",               "Report a bug",      "https://github.com/fabriziosalmi/proxymate/issues/new?labels=bug&template=bug_report.yml"),
+        ("plus.bubble",       "Suggest an idea",   "https://github.com/fabriziosalmi/proxymate/issues/new?labels=enhancement&template=feature_request.yml"),
+        ("text.bubble",       "Discussions",       "https://github.com/fabriziosalmi/proxymate/discussions"),
+        ("arrow.up.heart",    "Support the project", "https://github.com/sponsors/fabriziosalmi"),
     ]
 
     var body: some View {
-        // Single-row layout: each link is icon + label side-by-side
-        // instead of stacked. Drops the footer height from ~36 px to
-        // ~22 px in every tab. Discoverability is preserved (labels
-        // are still on screen) — we just stop spending two rows of
-        // popover real estate to deliver five tertiary actions.
+        // Icon-only footer: labels are in the tooltips and accessibility
+        // labels. Quit sits at the far right on every tab.
         Divider()
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(links, id: \.label) { link in
                 Button {
                     if let u = URL(string: link.url) { openURL(u) }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: link.icon)
-                            .font(.system(size: 10, weight: .regular))
-                        Text(link.label)
-                            .font(.system(size: 9, weight: .medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(.tertiary)
-                    .contentShape(Rectangle())
+                    Image(systemName: link.icon)
+                        .font(.system(size: 13))
+                        .frame(width: 30, height: 24)
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(link.label)
                 .accessibilityLabel(link.label)
-                .help(link.url)
             }
+            Spacer()
+            Button(action: onQuit) {
+                Image(systemName: "power")
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 30, height: 24)
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Quit Proxymate  ⌘Q")
+            .accessibilityLabel("Quit Proxymate")
         }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .padding(.horizontal, 8)
     }
 }
 
 // MARK: - Stats tab
 
+/// One period for every number: since the last Enable. Totals come from the
+/// proxy's single blocked-response event, so they include every reason.
 struct StatsView: View {
     @EnvironmentObject var state: AppState
-    private static let relative = RelativeDateTimeFormatter()
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
-                    StatCard(title: "Status",
-                             value: state.isEnabled ? "On" : "Off",
-                             color: state.isEnabled ? .green : .secondary)
-                    StatCard(title: "Active Since",
-                             value: state.stats.enabledSince
-                                .map { Self.relative.localizedString(for: $0, relativeTo: Date()) }
-                                ?? "—",
-                             color: .secondary)
+            VStack(alignment: .leading, spacing: 14) {
+                summary
+                if state.stats.enabledSince != nil {
+                    activityChart
+                    blockedByReason
+                    TopHostsList()
+                    details
                 }
-                HStack(spacing: 10) {
-                    StatCard(title: "Allowed",
-                             value: "\(state.stats.requestsAllowed)",
-                             color: .blue)
-                    StatCard(title: "WAF Blocked",
-                             value: "\(state.stats.requestsBlocked)",
-                             color: .red)
-                }
-                HStack(spacing: 10) {
-                    StatCard(title: "Blacklisted",
-                             value: "\(state.stats.blacklistBlocked)",
-                             color: .orange)
-                    StatCard(title: "Exfiltration",
-                             value: "\(state.stats.exfiltrationBlocked)",
-                             color: .red)
-                }
-                HStack(spacing: 10) {
-                    StatCard(title: "Privacy",
-                             value: "\(state.stats.privacyActions)",
-                             color: .purple)
-                    StatCard(title: "MITM",
-                             value: "\(state.stats.mitmIntercepted)",
-                             color: .indigo)
-                }
-                HStack(spacing: 10) {
-                    let total = state.stats.cacheHits + state.stats.cacheMisses
-                    StatCard(title: "Cache Hit Rate",
-                             value: total > 0 ? "\(state.stats.cacheHits * 100 / max(total, 1))%" : "—",
-                             color: .teal)
-                    StatCard(title: "Log Entries",
-                             value: "\(state.logs.count)",
-                             color: .secondary)
-                }
-
-                // Live chart
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("REQUESTS / SECOND").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
-                    Chart(state.timeSeries.points) { point in
-                        AreaMark(
-                            x: .value("Time", point.timestamp),
-                            y: .value("Allowed", point.allowed)
-                        )
-                        .foregroundStyle(.blue.opacity(0.3))
-                        AreaMark(
-                            x: .value("Time", point.timestamp),
-                            y: .value("Blocked", point.blocked)
-                        )
-                        .foregroundStyle(.red.opacity(0.3))
-                        LineMark(
-                            x: .value("Time", point.timestamp),
-                            y: .value("Allowed", point.allowed)
-                        )
-                        .foregroundStyle(.blue)
-                        LineMark(
-                            x: .value("Time", point.timestamp),
-                            y: .value("Blocked", point.blocked)
-                        )
-                        .foregroundStyle(.red)
-                    }
-                    .chartXAxis(.hidden)
-                    .chartYAxis {
-                        AxisMarks(position: .leading) { value in
-                            AxisValueLabel {
-                                if let v = value.as(Int.self) {
-                                    Text(verbatim: "\(v)").font(.caption2)
-                                }
-                            }
-                        }
-                    }
-                    .frame(height: 80)
-
-                    HStack(spacing: 12) {
-                        Label("Allowed", systemImage: "circle.fill")
-                            .font(.caption2).foregroundStyle(.blue)
-                        Label("Blocked", systemImage: "circle.fill")
-                            .font(.caption2).foregroundStyle(.red)
-                    }
-                }
-
-                // Host profiling — confined to its own View so the
-                // 1 Hz statsTick read inside doesn't invalidate the rest
-                // of the Stats tab body each second.
-                TopHostsList()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
         }
+    }
+
+    @ViewBuilder private var summary: some View {
+        if let since = state.stats.enabledSince {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 0) {
+                    Text("Since ")
+                    Text(since, style: .time)
+                    Text(" · ")
+                    Text(since, style: .relative)
+                }
+                .font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: state.stats.totalRequests.formatted())
+                        .font(.title2.weight(.semibold)).monospacedDigit()
+                        .contentTransition(.numericText())
+                    Text("requests").foregroundStyle(.secondary)
+                    Text(verbatim: "·").foregroundStyle(.tertiary)
+                    Text(verbatim: state.stats.requestsDenied.formatted())
+                        .font(.title2.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(state.stats.requestsDenied > 0 ? Color.red : Color.primary)
+                        .contentTransition(.numericText())
+                    Text("blocked").foregroundStyle(.secondary)
+                }
+                .help("HTTP requests plus HTTPS connections. Without TLS interception an HTTPS connection counts once, however many requests it carries.")
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            Label("Proxymate is off. Numbers start at the next Enable.", systemImage: "pause.circle")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var activityChart: some View {
+        let points = Array(state.timeSeries.points.enumerated())
+        let last = max(points.count - 1, 1)
+        return VStack(alignment: .leading, spacing: 4) {
+            sectionTitle("LAST 10 MINUTES")
+            Chart {
+                ForEach(points, id: \.element.id) { index, point in
+                    BarMark(x: .value("Time", index), y: .value("Requests", point.allowed))
+                        .foregroundStyle(by: .value("Kind", "Allowed"))
+                    BarMark(x: .value("Time", index), y: .value("Requests", point.blocked))
+                        .foregroundStyle(by: .value("Kind", "Blocked"))
+                }
+            }
+            .chartForegroundStyleScale(["Allowed": Color.blue.opacity(0.7), "Blocked": Color.red])
+            .chartLegend(.hidden)
+            .chartXScale(domain: -0.5...(Double(last) + 0.5))
+            .chartXAxis {
+                AxisMarks(values: [0, last / 2, last]) { value in
+                    AxisValueLabel {
+                        switch value.as(Int.self) {
+                        case 0: Text("-10 min")
+                        case last: Text("now")
+                        default: Text("-5 min")
+                        }
+                    }
+                    .font(.caption2)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let v = value.as(Int.self) { Text(verbatim: "\(v)").font(.caption2) }
+                    }
+                }
+            }
+            .frame(height: 90)
+            .help("Requests per 10 seconds")
+            HStack(spacing: 12) {
+                Label("Allowed", systemImage: "square.fill").foregroundStyle(.blue.opacity(0.7))
+                Label("Blocked", systemImage: "square.fill").foregroundStyle(.red)
+            }
+            .font(.caption2)
+        }
+    }
+
+    private struct Reason: Identifiable {
+        let id: String
+        let symbol: String
+        let count: Int
+        let help: String
+    }
+
+    private var blockReasons: [Reason] {
+        let s = state.stats
+        return [
+            Reason(id: "Rules and agent policies", symbol: "shield", count: s.requestsBlocked,
+                   help: "WAF rules, mock rules and AI agent policies set to Block"),
+            Reason(id: "Blacklists", symbol: "list.bullet", count: s.blacklistBlocked,
+                   help: "Hosts and addresses on an enabled blacklist"),
+            Reason(id: "Secrets leaving", symbol: "key", count: s.exfiltrationBlocked,
+                   help: "Requests carrying a secret that matched an exfiltration pattern"),
+        ].filter { $0.count > 0 }
+    }
+
+    private var alerts: [Reason] {
+        let s = state.stats
+        return [
+            Reason(id: "C2 indicators", symbol: "antenna.radiowaves.left.and.right", count: s.c2Detections,
+                   help: "Requests matching a command-and-control fingerprint. Blocked only if C2 is set to Block."),
+            Reason(id: "Beaconing", symbol: "metronome", count: s.beaconingAlerts,
+                   help: "Requests repeated at a fixed interval. Blocked only if beaconing is set to Block."),
+        ].filter { $0.count > 0 }
+    }
+
+    @ViewBuilder private var blockedByReason: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("BLOCKED BY REASON")
+            if blockReasons.isEmpty {
+                Text("Nothing blocked in this period.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(blockReasons) { reasonRow($0) }
+            if !alerts.isEmpty {
+                sectionTitle("ALERTS").padding(.top, 4)
+                ForEach(alerts) { reasonRow($0) }
+            }
+        }
+    }
+
+    private func reasonRow(_ r: Reason) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: r.symbol).frame(width: 16).foregroundStyle(.secondary)
+            Text(r.id).font(.callout)
+            Spacer()
+            Text(verbatim: r.count.formatted()).font(.callout.weight(.medium)).monospacedDigit()
+        }
+        .help(r.help)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var details: some View {
+        let s = state.stats
+        let cacheTotal = s.cacheHits + s.cacheMisses
+        return VStack(alignment: .leading, spacing: 6) {
+            sectionTitle("DETAILS")
+            detailRow("Cache hit rate",
+                      cacheTotal > 0 ? "\(s.cacheHits * 100 / cacheTotal)% of \(cacheTotal.formatted())" : "no cache activity",
+                      help: "Share of cacheable requests answered from the cache")
+            detailRow("Privacy changes", s.privacyActions.formatted(),
+                      help: "Headers removed or rewritten on plain HTTP requests")
+            detailRow("Decrypted connections", s.mitmIntercepted.formatted(),
+                      help: "HTTPS connections passed to TLS interception (observation only)")
+        }
+    }
+
+    private func detailRow(_ title: String, _ value: String, help: String) -> some View {
+        HStack {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(verbatim: value).font(.caption).monospacedDigit()
+        }
+        .help(help)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
     }
 }
 
@@ -1146,30 +1248,29 @@ private struct TopHostsList: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        let _ = state.statsTick  // 1 Hz tick — confined here
+        let _ = state.statsTick  // 1 Hz tick, confined here
         let topHosts = HostMemory.shared.topHosts(limit: 5)
-        if !topHosts.isEmpty {
-            Divider()
-            Text("TOP HOSTS").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("TOP HOSTS").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                Spacer()
+                Text(verbatim: "\(HostMemory.shared.totalHosts) hosts")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            .help("Allowed requests per host in this period")
+            if topHosts.isEmpty {
+                Text("No requests yet.").font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(topHosts, id: \.host) { item in
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(item.profile.isUnhealthy ? Color.red : .green)
-                        .frame(width: 6, height: 6)
                     Text(item.host)
-                        .font(.system(.caption2, design: .monospaced))
-                        .lineLimit(1)
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(verbatim: "\(item.profile.requestCount)")
-                        .font(.caption2.weight(.bold)).monospacedDigit()
-                    if item.profile.errorRate > 0 {
-                        Text(verbatim: "\(Int(item.profile.errorRate * 100))%err")
-                            .font(.system(size: 8)).foregroundStyle(.red)
-                    }
+                    Text(verbatim: item.profile.requestCount.formatted())
+                        .font(.caption).monospacedDigit()
                 }
             }
-            Text(verbatim: "\(HostMemory.shared.totalHosts) unique hosts")
-                .font(.caption2).foregroundStyle(.tertiary)
         }
     }
 }
@@ -1182,7 +1283,7 @@ struct StatCard: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(value)
-                .font(.title3.weight(.semibold))
+                .font(.title3.weight(.medium))
                 .foregroundStyle(color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -1269,7 +1370,7 @@ struct WAFRulesSection: View {
                         HStack(spacing: 0) {
                             RuleRow(rule: rule)
                             Spacer()
-                            Toggle("", isOn: Binding(
+                            Toggle(rule.name, isOn: Binding(
                                 get: { rule.enabled },
                                 set: { _ in state.toggleRule(rule.id) }
                             ))
@@ -1298,8 +1399,9 @@ struct WAFRulesSection: View {
                 Button { showingAdd = true } label: {
                     Label("Add", systemImage: "plus")
                 }.buttonStyle(.borderless)
-                Button("Load examples") { state.loadExampleRules() }
+                Button("Examples") { state.loadExampleRules() }
                     .buttonStyle(.borderless).foregroundStyle(.secondary)
+                    .help("Load example rules")
                 Button("Import") { showingImport = true }
                     .buttonStyle(.borderless).foregroundStyle(.secondary)
                 Spacer()
@@ -1308,7 +1410,7 @@ struct WAFRulesSection: View {
                     set: { state.wafShadowMode = $0; state.syncShadowMode() }
                 )) {
                     HStack(spacing: 3) {
-                        Text("Shadow")
+                        Text("Shadow").lineLimit(1).fixedSize()
                         // Inline `(?)` so the meaning is discoverable at
                         // a glance — the prior `.help` tooltip was the
                         // only explanation, and most users never hover.
@@ -1321,6 +1423,7 @@ struct WAFRulesSection: View {
                 .help("Shadow mode: log what would be blocked without actually blocking it (dry run for tuning new rules).")
                 Text(verbatim: "\(state.rules.filter(\.enabled).count) of \(state.rules.count) active")
                     .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).fixedSize()
                     .help("Enabled rules / total rules")
             }
             .padding(8)
@@ -1343,7 +1446,7 @@ struct WAFRulesSection: View {
             }
             Button("Cancel", role: .cancel) { pendingRuleDelete = nil }
         } message: { rule in
-            Text("\(rule.kind.rawValue) — \(rule.pattern)")
+            Text("\(rule.kind.rawValue): \(rule.pattern)")
         }
     }
 }
@@ -1356,7 +1459,7 @@ struct RuleRow: View {
                 .foregroundStyle(rule.enabled ? .red : .secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(rule.name.isEmpty ? rule.pattern : rule.name)
-                    .font(.system(.body, design: .rounded).weight(.medium))
+                    .font(.callout)
                 Text("\(rule.kind.rawValue) • \(rule.pattern)")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -1384,7 +1487,7 @@ struct AddRuleSheet: View {
                     .textFieldStyle(.roundedBorder)
 
                 Text("Type").font(.caption).foregroundStyle(.secondary)
-                Picker("", selection: $kind) {
+                Picker("Rule type", selection: $kind) {
                     ForEach(WAFRule.Kind.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden()
@@ -1392,6 +1495,11 @@ struct AddRuleSheet: View {
                 Text("Pattern").font(.caption).foregroundStyle(.secondary)
                 TextField(placeholder, text: $pattern)
                     .textFieldStyle(.roundedBorder)
+                if kind == .blockContent || kind == .blockRegex {
+                    Text("Matched against the URL and headers of plain HTTP requests. For HTTPS only the host is visible, so this rule does not see those requests.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 Text("Category").font(.caption).foregroundStyle(.secondary)
                 TextField("Custom", text: $category)
@@ -1411,7 +1519,7 @@ struct AddRuleSheet: View {
             if kind == .blockRegex && !pattern.isEmpty && !InputValidator.isValidRegex(pattern) {
                 // Compile failure surfaces HERE rather than at first match,
                 // where it would have crashed the proxy on a real request.
-                Label("Regex doesn't compile — check the pattern syntax",
+                Label("This regex doesn't compile. Check the pattern syntax.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption2).foregroundStyle(.orange)
             }
@@ -1498,8 +1606,14 @@ struct ImportRulesSheet: View {
 // MARK: Allowlist sub-section
 
 struct AllowlistSection: View {
+    /// "3 entries", or "2 of 3 active" when some are disabled.
+    static func countLabel(active: Int, total: Int) -> String {
+        active == total ? "\(total) \(total == 1 ? "entry" : "entries")" : "\(active) of \(total) active"
+    }
+
     @EnvironmentObject var state: AppState
     @State private var showingAdd = false
+    @State private var pendingDelete: AllowEntry?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1509,7 +1623,7 @@ struct AllowlistSection: View {
                     Image(systemName: "checkmark.shield")
                         .font(.title2).foregroundStyle(.quaternary)
                     Text("No allowlist entries").font(.caption).foregroundStyle(.secondary)
-                    Text("Allowed hosts bypass all block rules, blacklists, and exfiltration scans. Supports IPs, CIDR ranges, and domains.")
+                    Text("Allowed hosts skip block rules and blacklists. Secret scanning and C2 detection still apply. Supports IPs, CIDR ranges and domains.")
                         .font(.caption2).foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center).padding(.horizontal, 16)
                     Spacer()
@@ -1518,14 +1632,21 @@ struct AllowlistSection: View {
             } else {
                 List {
                     ForEach(state.allowlist) { entry in
-                        AllowEntryRow(entry: entry)
+                        HStack(spacing: 0) {
+                            AllowEntryRow(entry: entry)
+                            Toggle(entry.pattern, isOn: Binding(
+                                get: { entry.enabled },
+                                set: { _ in state.toggleAllowEntry(entry.id) }
+                            ))
+                            .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                        }
                             .contextMenu {
                                 Button(entry.enabled ? "Disable" : "Enable") {
                                     state.toggleAllowEntry(entry.id)
                                 }
                                 Divider()
                                 Button("Delete", role: .destructive) {
-                                    state.removeAllowEntry(entry.id)
+                                    pendingDelete = entry
                                 }
                             }
                             .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 4))
@@ -1541,13 +1662,25 @@ struct AllowlistSection: View {
                     Label("Add", systemImage: "plus")
                 }.buttonStyle(.borderless)
                 Spacer()
-                Text(verbatim: "\(state.allowlist.filter(\.enabled).count) entries")
+                Text(verbatim: Self.countLabel(active: state.allowlist.filter(\.enabled).count, total: state.allowlist.count))
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(8)
         }
         .sheet(isPresented: $showingAdd) {
             AddAllowEntrySheet { state.addAllowEntry($0) }
+        }
+        .confirmationDialog("Delete allow entry?",
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            presenting: pendingDelete) { entry in
+            Button("Delete \(entry.pattern)", role: .destructive) {
+                state.removeAllowEntry(entry.id)
+                pendingDelete = nil
+            }
+            Button("Cancel", role: .cancel) { pendingDelete = nil }
+        } message: { _ in
+            Text("Requests to this host are checked by block rules and blacklists again.")
         }
     }
 }
@@ -1560,17 +1693,14 @@ struct AllowEntryRow: View {
                 .foregroundStyle(entry.enabled ? .green : .secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.pattern)
-                    .font(.system(.body, design: .monospaced).weight(.medium))
-                HStack(spacing: 4) {
-                    if let port = entry.port { Text(verbatim: ":\(port)") }
-                    if let proto = entry.proto, proto != .any { Text(proto.rawValue) }
-                    if !entry.note.isEmpty { Text(entry.note) }
+                    .font(.system(.callout, design: .monospaced))
+                if !entry.note.isEmpty {
+                    Text(entry.note).font(.caption2).foregroundStyle(.secondary)
                 }
-                .font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
             if !entry.enabled {
-                Text("OFF").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                Text("OFF").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
@@ -1580,8 +1710,6 @@ struct AllowEntryRow: View {
 struct AddAllowEntrySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pattern = ""
-    @State private var port = ""
-    @State private var proto: AllowEntry.Proto = .any
     @State private var note = ""
     let onAdd: (AllowEntry) -> Void
 
@@ -1592,20 +1720,8 @@ struct AddAllowEntrySheet: View {
                 Text("Pattern").font(.caption).foregroundStyle(.secondary)
                 TextField("IP, CIDR (10.0.0.0/8), or domain", text: $pattern)
                     .textFieldStyle(.roundedBorder)
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Port (optional)").font(.caption).foregroundStyle(.secondary)
-                        TextField("Any", text: $port)
-                            .textFieldStyle(.roundedBorder).frame(width: 100)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Protocol").font(.caption).foregroundStyle(.secondary)
-                        Picker("", selection: $proto) {
-                            ForEach(AllowEntry.Proto.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .labelsHidden()
-                    }
-                }
+                Text("An entry allows the host on every port and protocol.")
+                    .font(.caption2).foregroundStyle(.tertiary)
                 Text("Note (optional)").font(.caption).foregroundStyle(.secondary)
                 TextField("Why is this allowed?", text: $note)
                     .textFieldStyle(.roundedBorder)
@@ -1614,12 +1730,7 @@ struct AddAllowEntrySheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Add") {
-                    onAdd(AllowEntry(
-                        pattern: pattern,
-                        port: Int(port),
-                        proto: proto == .any ? nil : proto,
-                        note: note
-                    ))
+                    onAdd(AllowEntry(pattern: pattern, note: note))
                     dismiss()
                 }
                 .keyboardShortcut(.defaultAction).disabled(pattern.isEmpty)
@@ -1641,20 +1752,20 @@ struct ThreatsSection: View {
                 HStack {
                     Text("Enable C2 detection").font(.caption)
                     Spacer()
-                    Toggle("", isOn: c2Binding(\.enabled))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("Enable C2 detection", isOn: c2Binding(\.enabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 }
                 if state.c2Settings.enabled {
                     Picker("Action", selection: c2Binding(\.action)) {
                         ForEach(C2Settings.Action.allCases) { Text($0.rawValue).tag($0) }
                     }.font(.caption).pickerStyle(.segmented)
-                    Text("Detects Cobalt Strike, Sliver, Mythic, Empire, Havoc, Metasploit default signatures in HTTP headers and URLs.")
+                    Text("Detects Cobalt Strike, Sliver, Mythic, Empire, Havoc, Metasploit default signatures in the URL and headers of plain HTTP requests. HTTPS requests are not visible to it.")
                         .font(.caption2).foregroundStyle(.tertiary)
                     if state.stats.c2Detections > 0 {
                         HStack {
                             Image(systemName: "exclamationmark.shield")
                                 .foregroundStyle(.red)
-                            Text(verbatim: "\(state.stats.c2Detections) C2 detections this session")
+                            Text(verbatim: "\(state.stats.c2Detections) C2 detections since Enable")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -1667,8 +1778,8 @@ struct ThreatsSection: View {
                 HStack {
                     Text("Enable beaconing detection").font(.caption)
                     Spacer()
-                    Toggle("", isOn: beaconBinding(\.enabled))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("Enable beaconing detection", isOn: beaconBinding(\.enabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 }
                 if state.beaconingSettings.enabled {
                     Picker("Action", selection: beaconBinding(\.action)) {
@@ -1677,14 +1788,14 @@ struct ThreatsSection: View {
                     HStack {
                         Text("Threshold").font(.caption)
                         Spacer()
-                        TextField("", value: beaconBinding(\.minConsecutive), format: .number)
+                        TextField("Threshold", value: beaconBinding(\.minConsecutive), format: .number)
                             .textFieldStyle(.roundedBorder).frame(width: 40).font(.caption)
                         Text("intervals").font(.caption2).foregroundStyle(.secondary)
                     }
                     HStack {
                         Text("Jitter tolerance").font(.caption)
                         Spacer()
-                        TextField("", value: beaconBinding(\.jitterTolerancePercent), format: .number)
+                        TextField("Jitter tolerance", value: beaconBinding(\.jitterTolerancePercent), format: .number)
                             .textFieldStyle(.roundedBorder).frame(width: 40).font(.caption)
                         Text("%").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -1700,13 +1811,13 @@ struct ThreatsSection: View {
                     HStack {
                         Text(policy.name).font(.caption)
                         Spacer()
-                        Picker("", selection: agentPolicyBinding(policy.agentId)) {
+                        Picker("Policy for \(policy.name)", selection: agentPolicyBinding(policy.agentId)) {
                             ForEach(AIAgentPolicy.Action.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        .pickerStyle(.menu).frame(width: 100).font(.caption)
+                        .labelsHidden().pickerStyle(.menu).frame(width: 100).font(.caption)
                     }
                 }
-                Text("Controls how each AI coding agent is handled when detected by User-Agent or host pattern.")
+                Text("Controls how each AI coding agent is handled. Agents are detected by host on any connection, and by User-Agent on plain HTTP only.")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
             .padding(12)
@@ -1714,7 +1825,7 @@ struct ThreatsSection: View {
     }
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+        Text(title).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
     }
 
     private func c2Binding<T>(_ kp: WritableKeyPath<C2Settings, T>) -> Binding<T> {
@@ -1749,6 +1860,7 @@ struct ThreatsSection: View {
 struct BlacklistsSection: View {
     @EnvironmentObject var state: AppState
     @State private var showingAddCustom = false
+    @State private var pendingRemove: BlacklistSource?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1767,7 +1879,15 @@ struct BlacklistsSection: View {
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(state.blacklistSources) { source in
-                            BlacklistRow(source: source)
+                            HStack(spacing: 0) {
+                                BlacklistRow(source: source)
+                                Toggle(source.name, isOn: Binding(
+                                    get: { source.enabled },
+                                    set: { _ in state.toggleBlacklistSource(source.id) }
+                                ))
+                                .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+                                .padding(.trailing, 12)
+                            }
                                 .contextMenu {
                                     Button(source.enabled ? "Disable" : "Enable") {
                                         state.toggleBlacklistSource(source.id)
@@ -1776,8 +1896,8 @@ struct BlacklistsSection: View {
                                         state.refreshBlacklist(source.id)
                                     }
                                     Divider()
-                                    Button("Remove", role: .destructive) {
-                                        state.removeBlacklistSource(source.id)
+                                    Button("Delete", role: .destructive) {
+                                        pendingRemove = source
                                     }
                                 }
                         }
@@ -1818,10 +1938,20 @@ struct BlacklistsSection: View {
             }
         }
         .sheet(isPresented: $showingAddCustom) {
-            AddCustomBlacklistSheet { source in
-                state.addBlacklistSource(source)
-                state.refreshBlacklist(source.id)
+            // addBlacklistSource downloads an enabled list right away.
+            AddCustomBlacklistSheet { state.addBlacklistSource($0) }
+        }
+        .confirmationDialog("Delete blacklist?",
+                            isPresented: Binding(get: { pendingRemove != nil },
+                                                 set: { if !$0 { pendingRemove = nil } }),
+                            presenting: pendingRemove) { source in
+            Button("Delete \(source.name)", role: .destructive) {
+                state.removeBlacklistSource(source.id)
+                pendingRemove = nil
             }
+            Button("Cancel", role: .cancel) { pendingRemove = nil }
+        } message: { _ in
+            Text("Its entries stop blocking now. Built-in lists can be added again with Built-in.")
         }
     }
 }
@@ -1833,19 +1963,19 @@ private struct BlacklistsAggregateFooter: View {
         let _ = state.statsTick  // 1 Hz tick — confined to this view
         HStack(spacing: 12) {
             VStack(alignment: .leading) {
-                Text("Total").font(.system(size: 7)).foregroundStyle(.tertiary)
+                Text("Total").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "\(BlacklistManager.shared.totalEntries)")
-                    .font(.caption2.weight(.bold)).monospacedDigit()
+                    .font(.caption2.weight(.medium)).monospacedDigit()
             }
             VStack(alignment: .leading) {
-                Text("Unique").font(.system(size: 7)).foregroundStyle(.tertiary)
+                Text("Unique").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "\(BlacklistManager.shared.uniqueEntries)")
-                    .font(.caption2.weight(.bold)).monospacedDigit()
+                    .font(.caption2.weight(.medium)).monospacedDigit()
             }
             VStack(alignment: .leading) {
-                Text("Sources").font(.system(size: 7)).foregroundStyle(.tertiary)
+                Text("Sources").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "\(state.blacklistSources.filter(\.enabled).count)")
-                    .font(.caption2.weight(.bold)).monospacedDigit()
+                    .font(.caption2.weight(.medium)).monospacedDigit()
             }
             Spacer()
         }
@@ -1872,12 +2002,12 @@ struct AddCustomBlacklistSheet: View {
                 TextField("https://example.com/blocklist.txt", text: $url)
                     .textFieldStyle(.roundedBorder)
                 Text("Category").font(.caption).foregroundStyle(.secondary)
-                Picker("", selection: $category) {
+                Picker("Category", selection: $category) {
                     ForEach(BlacklistSource.BlacklistCategory.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden()
                 Text("Format").font(.caption).foregroundStyle(.secondary)
-                Picker("", selection: $format) {
+                Picker("Format", selection: $format) {
                     ForEach(BlacklistSource.ListFormat.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden()
@@ -1893,10 +2023,22 @@ struct AddCustomBlacklistSheet: View {
                                           category: category, format: format))
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction).disabled(!InputValidator.isValidHTTPURL(url))
+                .keyboardShortcut(.defaultAction).disabled(!feedURLValid)
+            }
+            if !url.isEmpty && !feedURLValid {
+                Text("Enter an https:// URL. Lists are not downloaded over plain HTTP.")
+                    .font(.caption2).foregroundStyle(.orange)
             }
         }
         .padding(16).frame(width: 380)    }
+
+    /// The downloader's own rule, so the sheet never accepts a URL that
+    /// would then fail to download.
+    private var feedURLValid: Bool {
+        guard InputValidator.isValidHTTPURL(url),
+              let u = URL(string: url.trimmingCharacters(in: .whitespaces)) else { return false }
+        return BlacklistManager.isAllowedFeedURL(u)
+    }
 }
 
 struct BlacklistRow: View {
@@ -1909,14 +2051,20 @@ struct BlacklistRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: source.enabled ? "checkmark.circle.fill" : "circle")
+            Image(systemName: "list.bullet.rectangle")
                 .foregroundStyle(source.enabled ? categoryColor : .secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(source.name)
-                    .font(.system(.body, design: .rounded).weight(.medium))
+                    .font(.callout)
                 HStack(spacing: 4) {
                     Text(source.category.rawValue)
-                    if source.entryCount > 0 {
+                    if let err = source.lastError {
+                        Label("Download failed", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .help(err)
+                    } else if source.lastUpdated == nil {
+                        Text(verbatim: "• not downloaded yet")
+                    } else {
                         Text(verbatim: "• \(source.entryCount) entries")
                     }
                     if let date = source.lastUpdated {
@@ -1953,11 +2101,11 @@ struct ExfiltrationSection: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("SECRET DETECTION")
-                    .font(.caption2.weight(.bold))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
 
-                Text("Scans outbound HTTP headers and URLs for leaked credentials, API keys, and tokens. Matching requests are blocked with 403.")
+                Text("Scans the URL and headers of plain HTTP requests for leaked credentials, API keys and tokens; HTTPS requests are not visible to it. High and critical matches are held open with no answer (tarpit); other matches get a 403.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 12)
@@ -1972,7 +2120,7 @@ struct ExfiltrationSection: View {
                     HStack {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
-                        Text(verbatim: "\(state.stats.exfiltrationBlocked) exfiltration attempts blocked this session")
+                        Text(verbatim: "\(state.stats.exfiltrationBlocked) exfiltration attempts blocked since Enable")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 12)
@@ -1991,17 +2139,17 @@ struct ExfiltrationPackRow: View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(pack.name)
-                    .font(.system(.body, design: .rounded).weight(.medium))
+                    .font(.callout)
                 Text(verbatim: "\(pack.description) (\(pack.patterns.count) patterns)")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()
-            Toggle("", isOn: Binding(
+            Toggle(pack.name, isOn: Binding(
                 get: { pack.enabled },
                 set: { _ in onToggle() }
             ))
             .toggleStyle(.switch)
-            .controlSize(.small)
+            .controlSize(.mini)
             .labelsHidden()
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
@@ -2062,11 +2210,20 @@ struct AIView: View {
                     Divider()
 
                     HStack {
-                        Button("Reset Stats") { state.resetAIStats() }
+                        Button("Reset Stats") { confirmingAIReset = true }
                             .buttonStyle(.bordered).controlSize(.small)
+                            .confirmationDialog("Reset AI usage figures?",
+                                                isPresented: $confirmingAIReset,
+                                                titleVisibility: .visible) {
+                                Button("Reset", role: .destructive) { state.resetAIStats() }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Clears the per-provider tokens and costs and the request count. Today's and this month's spend keep counting for the budgets.")
+                            }
                         Spacer()
-                        Text(verbatim: "\(state.stats.aiRequests) requests this session")
+                        Text(verbatim: "\(state.stats.aiRequests) AI connections")
                             .font(.caption).foregroundStyle(.secondary)
+                            .help("Connections to AI providers since launch or the last Reset Stats")
                     }
                     Divider()
                 } else {
@@ -2085,7 +2242,7 @@ struct AIView: View {
                     Divider()
                 }
 
-                // Loop Breaker — works without MITM
+                // Loop Breaker: host counting works without TLS interception
                 sectionHeader("LOOP BREAKER")
                 loopBreakerSection
             }
@@ -2097,7 +2254,7 @@ struct AIView: View {
     private var budgetSection: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("Daily limit").font(.caption)
+                Text("Daily limit (0 = none)").font(.caption)
                 Spacer()
                 // Locale pinned to en_US so the field renders "$0.00"
                 // regardless of the system locale. The rest of the UI is
@@ -2112,7 +2269,7 @@ struct AIView: View {
                     .font(.caption)
             }
             HStack {
-                Text("Monthly limit").font(.caption)
+                Text("Monthly limit (0 = none)").font(.caption)
                 Spacer()
                 TextField("0 = no limit",
                           value: aiBinding(\.monthlyBudgetUSD, nonNegative: true),
@@ -2125,7 +2282,7 @@ struct AIView: View {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text(verbatim: "\(state.stats.aiBlocked) requests blocked by budget")
+                    Text(verbatim: "\(state.stats.aiBlocked) requests blocked by budget or model rules")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -2133,10 +2290,14 @@ struct AIView: View {
     }
 
     @State private var newAllowModel = ""
+    @State private var confirmingAIReset = false
     @State private var newBlockModel = ""
 
     private var modelSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            Text("Model rules read the model from plain HTTP request bodies only, so calls to HTTPS APIs are not checked. An entry matches every model name that contains it: gpt-4 also matches gpt-4o.")
+                .font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
             Text("Allowlist (empty = allow all)").font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: 4) {
                 TextField("e.g. gpt-4o-mini", text: $newAllowModel)
@@ -2180,12 +2341,12 @@ struct AIView: View {
             HStack {
                 Text("Enable Loop Breaker").font(.caption)
                 Spacer()
-                Toggle("", isOn: lbBinding(\.enabled))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                Toggle("Enable Loop Breaker", isOn: lbBinding(\.enabled))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
 
             if state.loopBreakerSettings.enabled {
-                Text("Detects stuck AI agents and runaway loops. First detection warns (no block). Repeated violations block with 429.")
+                Text("Detects stuck AI agents and runaway loops. Requests to one AI host are counted on any connection; identical bodies and MCP calls only on plain HTTP. Warnings go to the log; past a block threshold or the cost cap, requests get 429 until the cooldown ends.")
                     .font(.caption2).foregroundStyle(.tertiary)
 
                 Group {
@@ -2218,7 +2379,7 @@ struct AIView: View {
         HStack {
             Text(label).font(.caption)
             Spacer()
-            TextField("", value: value, format: .number)
+            TextField(label, value: value, format: .number)
                 .textFieldStyle(.roundedBorder).frame(width: 50).font(.caption)
             Text(unit).font(.caption2).foregroundStyle(.secondary).frame(width: 50, alignment: .leading)
         }
@@ -2264,7 +2425,7 @@ struct AIView: View {
     }
 
     private func sectionHeader(_ title: String) -> some View {
-        Text(title).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+        Text(title).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
     }
 
     /// Translate spend/cap into a foreground color: primary when the cap
@@ -2295,20 +2456,20 @@ private struct AISpendSummary: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Today").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "$\(String(format: "%.2f", daily))")
-                    .font(.title3.weight(.bold))
+                    .font(.title3.weight(.medium))
                     .foregroundStyle(AIView.budgetColor(spent: daily, cap: dailyCap))
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text("This Month").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "$\(String(format: "%.2f", monthly))")
-                    .font(.title3.weight(.bold))
+                    .font(.title3.weight(.medium))
                     .foregroundStyle(AIView.budgetColor(spent: monthly, cap: monthlyCap))
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 Text("Session").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "$\(String(format: "%.4f", state.stats.aiTotalCostUSD))")
-                    .font(.title3.weight(.bold))
+                    .font(.title3.weight(.medium))
                     .foregroundStyle(.primary)
             }
         }
@@ -2328,8 +2489,13 @@ struct FlowTags: View {
                     HStack(spacing: 2) {
                         Text(item).font(.caption2)
                         Button { onDelete(item) } label: {
-                            Image(systemName: "xmark").font(.system(size: 7, weight: .bold))
-                        }.buttonStyle(.plain)
+                            Image(systemName: "xmark").font(.caption2.weight(.medium))
+                                .frame(width: 14, height: 14)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(item)")
+                        .accessibilityLabel("Remove \(item)")
                     }
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
@@ -2351,7 +2517,7 @@ struct AIProviderRow: View {
                 .foregroundStyle(stats != nil ? .blue : .secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(provider.name)
-                    .font(.system(.caption, design: .rounded).weight(.medium))
+                    .font(.caption)
                 if let s = stats {
                     HStack(spacing: 8) {
                         Text(verbatim: "\(s.requests) req")
@@ -2366,7 +2532,7 @@ struct AIProviderRow: View {
             Spacer()
             if let s = stats, s.requests > 0 {
                 Text(verbatim: "$\(String(format: "%.2f", s.estimatedCostUSD))")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.blue)
             }
         }
@@ -2393,9 +2559,11 @@ struct CacheView: View {
                     HStack {
                         Text("Enable L1 RAM Cache").font(.caption)
                         Spacer()
-                        Toggle("", isOn: cacheBinding(\.enabled))
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        Toggle("Enable L1 RAM Cache", isOn: cacheBinding(\.enabled))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                     }
+                    Text("Caches GET responses to plain HTTP requests. HTTPS traffic is never cached.")
+                        .font(.caption2).foregroundStyle(.tertiary)
                 }
 
                 if state.cacheSettings.enabled {
@@ -2403,36 +2571,36 @@ struct CacheView: View {
                         HStack {
                             Text("Max size").font(.caption)
                             Spacer()
-                            Picker("", selection: cacheBinding(\.maxSizeMB)) {
+                            Picker("Max size", selection: cacheBinding(\.maxSizeMB)) {
                                 Text("32 MB").tag(32)
                                 Text("64 MB").tag(64)
                                 Text("128 MB").tag(128)
                                 Text("256 MB").tag(256)
                             }
-                            .pickerStyle(.menu)
+                            .labelsHidden().pickerStyle(.menu)
                             .frame(width: 100)
                         }
                         HStack {
                             Text("Max entries").font(.caption)
                             Spacer()
-                            Picker("", selection: cacheBinding(\.maxEntries)) {
+                            Picker("Max entries", selection: cacheBinding(\.maxEntries)) {
                                 Text("5,000").tag(5_000)
                                 Text("10,000").tag(10_000)
                                 Text("50,000").tag(50_000)
                             }
-                            .pickerStyle(.menu)
+                            .labelsHidden().pickerStyle(.menu)
                             .frame(width: 100)
                         }
                         HStack {
                             Text("Default TTL").font(.caption)
                             Spacer()
-                            Picker("", selection: cacheBinding(\.defaultTTL)) {
+                            Picker("Default TTL", selection: cacheBinding(\.defaultTTL)) {
                                 Text("60s").tag(60)
                                 Text("5m").tag(300)
                                 Text("30m").tag(1800)
                                 Text("1h").tag(3600)
                             }
-                            .pickerStyle(.menu)
+                            .labelsHidden().pickerStyle(.menu)
                             .frame(width: 100)
                         }
                     }
@@ -2441,30 +2609,20 @@ struct CacheView: View {
                         HStack {
                             Text("Honor Cache-Control: no-store").font(.caption)
                             Spacer()
-                            Toggle("", isOn: cacheBinding(\.honorNoStore))
-                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            Toggle("Honor Cache-Control: no-store", isOn: cacheBinding(\.honorNoStore))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                                 .help("When enabled, responses with no-store are never cached. Disable for aggressive caching.")
                         }
                         HStack {
                             Text("Strip tracking params from cache key (utm_*, fbclid)").font(.caption)
                             Spacer()
-                            Toggle("", isOn: cacheBinding(\.stripTrackingParams))
-                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            Toggle("Strip tracking params from cache key (utm_*, fbclid)", isOn: cacheBinding(\.stripTrackingParams))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                                 .help("Removes utm_source, fbclid, gclid etc. from cache keys for better hit rate")
                         }
                     }
 
                     privacySection("Statistics") { CacheL1StatsRow() }
-
-                    Button("Purge L1", role: .destructive) { showPurgeConfirm = true }
-                        .buttonStyle(.bordered).controlSize(.small)
-                        .confirmationDialog("Purge all cached responses?", isPresented: $showPurgeConfirm) {
-                            Button("Purge L1 + L2", role: .destructive) {
-                                state.purgeCache()
-                                DiskCache.shared.purgeAll()
-                                ToastState.shared.show("L1 + L2 cache purged", icon: "trash")
-                            }
-                        }
                 }
 
                 Divider()
@@ -2474,26 +2632,45 @@ struct CacheView: View {
                     HStack {
                         Text("Enable L2 disk cache").font(.caption)
                         Spacer()
-                        Toggle("", isOn: diskBinding(\.enabled))
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                        Toggle("Enable L2 disk cache", isOn: diskBinding(\.enabled))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                             .help("Persists cached responses to disk. Survives app restart.")
+                            .disabled(!state.cacheSettings.enabled)
+                    }
+                    if !state.cacheSettings.enabled {
+                        Text("The disk cache works behind the RAM cache: turn on L1 to use it.")
+                            .font(.caption2).foregroundStyle(.tertiary)
                     }
 
                     if state.diskCacheSettings.enabled {
                         HStack {
                             Text("Max size").font(.caption)
                             Spacer()
-                            Picker("", selection: diskBinding(\.maxSizeMB)) {
+                            Picker("Disk cache max size", selection: diskBinding(\.maxSizeMB)) {
                                 Text("128 MB").tag(128)
                                 Text("256 MB").tag(256)
                                 Text("512 MB").tag(512)
                                 Text("1 GB").tag(1024)
-                            }.pickerStyle(.menu).frame(width: 100)
+                            }.labelsHidden().pickerStyle(.menu).frame(width: 100)
                         }
 
                         CacheL2StatsRow()
                     }
                 }
+
+                Button("Purge cache", role: .destructive) { showPurgeConfirm = true }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .confirmationDialog("Purge all cached responses?", isPresented: $showPurgeConfirm,
+                                        titleVisibility: .visible) {
+                        Button("Purge L1 + L2", role: .destructive) {
+                            state.purgeCache()
+                            DiskCache.shared.purgeAll()
+                            ToastState.shared.show("L1 + L2 cache purged", icon: "trash")
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Deletes every cached response in RAM and on disk and resets the cache statistics.")
+                    }
             }
             .padding(12)
         }
@@ -2516,7 +2693,7 @@ struct CacheView: View {
     private func privacySection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased())
-                .font(.caption2.weight(.bold))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
             content()
         }
@@ -2538,13 +2715,13 @@ private struct CacheL1StatsRow: View {
             VStack(alignment: .leading) {
                 Text("Hits").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: s.hits == 0 ? dash : "\(s.hits)")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(s.hits == 0 ? Color.secondary : Color.teal)
             }
             VStack(alignment: .leading) {
                 Text("Misses").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: s.misses == 0 ? dash : "\(s.misses)")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(s.misses == 0 ? .secondary : .primary)
             }
             VStack(alignment: .leading) {
@@ -2552,13 +2729,13 @@ private struct CacheL1StatsRow: View {
                 Text(verbatim: s.currentSizeMB == 0
                      ? dash
                      : String(format: "%.1f MB", s.currentSizeMB))
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(s.currentSizeMB == 0 ? .secondary : .primary)
             }
             VStack(alignment: .leading) {
                 Text("Entries").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: s.currentEntries == 0 ? dash : "\(s.currentEntries)")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(s.currentEntries == 0 ? .secondary : .primary)
             }
         }
@@ -2577,20 +2754,20 @@ private struct DNSStatsRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading) {
                 Text("Queries").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.queries)").font(.caption.weight(.bold))
+                Text(verbatim: "\(s.queries)").font(.caption.weight(.medium))
             }
             VStack(alignment: .leading) {
                 Text("Hits").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.cacheHits)").font(.caption.weight(.bold))
+                Text(verbatim: "\(s.cacheHits)").font(.caption.weight(.medium))
             }
             VStack(alignment: .leading) {
                 Text("Misses").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.cacheMisses)").font(.caption.weight(.bold))
+                Text(verbatim: "\(s.cacheMisses)").font(.caption.weight(.medium))
             }
             VStack(alignment: .leading) {
                 Text("Errors").font(.caption2).foregroundStyle(.secondary)
                 Text(verbatim: "\(s.errors)")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(s.errors > 0 ? .red : .secondary)
             }
         }
@@ -2607,19 +2784,19 @@ private struct CacheL2StatsRow: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading) {
                 Text("L2 Hits").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.hits)").font(.caption.weight(.bold)).foregroundStyle(.teal)
+                Text(verbatim: "\(s.hits)").font(.caption.weight(.medium)).foregroundStyle(.teal)
             }
             VStack(alignment: .leading) {
                 Text("L2 Writes").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.writes)").font(.caption.weight(.bold))
+                Text(verbatim: "\(s.writes)").font(.caption.weight(.medium))
             }
             VStack(alignment: .leading) {
                 Text("Size").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.sizeBytes / 1024 / 1024) MB").font(.caption.weight(.bold))
+                Text(verbatim: String(format: "%.1f MB", Double(s.sizeBytes) / 1_048_576)).font(.caption.weight(.medium))
             }
             VStack(alignment: .leading) {
                 Text("Evictions").font(.caption2).foregroundStyle(.secondary)
-                Text(verbatim: "\(s.evictions)").font(.caption.weight(.bold))
+                Text(verbatim: "\(s.evictions)").font(.caption.weight(.medium))
             }
         }
     }
@@ -2641,11 +2818,18 @@ struct PrivacyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                // The header options below rewrite plain HTTP requests only:
+                // HTTPS goes through an opaque tunnel, and the TLS
+                // interception sidecar does not rewrite request headers.
+                Label("These options change plain HTTP requests only. HTTPS requests are sent unchanged, with or without TLS interception.",
+                      systemImage: "info.circle")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 // Section: Signals
                 privacySection("Signals") {
                     privacyToggle("Send Do Not Track (DNT: 1)",
                                   isOn: binding(\.forceDNT))
-                        .help("Adds DNT: 1 header to all HTTP requests, signaling opt-out from tracking")
+                        .help("Adds DNT: 1 to plain HTTP requests, signaling opt-out from tracking")
                     privacyToggle("Send Global Privacy Control (Sec-GPC: 1)",
                                   isOn: binding(\.forceGPC))
                 }
@@ -2686,7 +2870,8 @@ struct PrivacyView: View {
                 privacySection("Response Cleaning") {
                     privacyToggle("Strip Server / X-Powered-By from responses",
                                   isOn: binding(\.stripServerHeaders))
-                    Text("Only takes effect when TLS MITM Inspection is enabled below — header stripping needs decrypted responses.")
+                        .disabled(true)
+                    Text("Not available yet: Proxymate does not change responses, with or without TLS interception.")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
@@ -2695,7 +2880,7 @@ struct PrivacyView: View {
                     HStack {
                         Image(systemName: "checkmark.shield")
                             .foregroundStyle(.purple)
-                        Text(verbatim: "\(state.stats.privacyActions) privacy actions applied this session")
+                        Text(verbatim: "\(state.stats.privacyActions) requests changed for privacy since Enable")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -2706,7 +2891,7 @@ struct PrivacyView: View {
                     tlsContent
                 } label: {
                     Text("TLS INTERCEPTION (MITM)")
-                        .font(.caption2.weight(.bold))
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
 
@@ -2715,7 +2900,7 @@ struct PrivacyView: View {
                     dnsContent
                 } label: {
                     Text("DNS-OVER-HTTPS")
-                        .font(.caption2.weight(.bold))
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
 
@@ -2744,7 +2929,7 @@ struct PrivacyView: View {
             Button("Remove", role: .destructive) { state.removeMITMCA() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("HTTPS inspection will stop working until you install a new CA. Existing leaf cert caches are purged.")
+            Text("If macOS trusts the CA, it asks you to confirm removing that trust first. TLS interception stops until you generate a new CA, and cached leaf certificates are deleted.")
         }
     }
 
@@ -2756,35 +2941,43 @@ struct PrivacyView: View {
         VStack(alignment: .leading, spacing: 6) {
             if state.mitmSettings.caInstalled {
                 HStack {
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundStyle(.green)
-                    Text("Root CA installed").font(.caption)
+                    Image(systemName: state.caTrusted ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(state.caTrusted ? .green : .orange)
+                    Text(state.caTrusted ? "Root CA trusted" : "Root CA not trusted").font(.caption)
+                        .help(state.caTrusted
+                              ? "macOS trusts the Root CA for your user."
+                              : "Browsers reject decrypted HTTPS until macOS trusts the Root CA. Trust shows a macOS dialog.")
                     Spacer()
-                    Button("Trust") { state.trustMITMCA() }
-                        .buttonStyle(.bordered).controlSize(.mini)
+                    if state.caTrustBusy {
+                        ProgressView().controlSize(.mini)
+                    } else if !state.caTrusted {
+                        Button("Trust") { state.trustMITMCA() }
+                            .buttonStyle(.bordered).controlSize(.mini)
+                    }
                     Button("Export") { state.exportMITMCA() }
                         .buttonStyle(.bordered).controlSize(.mini)
                         .help("Save the CA to ~/Downloads for Firefox import")
                     Button("Remove") { confirmingRemoveCA = true }
                         .buttonStyle(.bordered).controlSize(.mini)
                         .foregroundStyle(.red)
+                        .disabled(state.caTrustBusy)
                 }
                 HStack {
-                    Text("Enable MITM Inspection").font(.caption)
+                    Text("Enable TLS Interception").font(.caption)
                     Spacer()
-                    Toggle("", isOn: mitmBinding(\.enabled))
-                        .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                    Toggle("Enable TLS Interception", isOn: mitmBinding(\.enabled))
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 }
 
                 if state.mitmSettings.enabled {
-                    Text("HTTPS inspection active. Banking, Apple, Google excluded by default. Cert-pinned apps auto-excluded after 3 failures.")
+                    Text("HTTPS decryption is on, for observation only: AI token counts and costs, and response lines in the log. Rules, blacklists and exfiltration scanning do not apply to decrypted traffic yet. Some Apple, Google, Mozilla, WhatsApp and banking hosts are excluded by default.")
                         .font(.caption2).foregroundStyle(.secondary)
 
                     // Exclude host input
                     MITMExcludeSection()
                 }
             } else {
-                Text("Generate a root CA to enable HTTPS body inspection. This allows WAF content rules and exfiltration scanning to work on encrypted traffic.")
+                Text("Generate a root CA to decrypt HTTPS for observation: AI token counts and costs. Rules, blacklists and exfiltration scanning do not apply to decrypted traffic yet.")
                     .font(.caption2).foregroundStyle(.secondary)
                 Button {
                     state.generateMITMCA()
@@ -2810,8 +3003,8 @@ struct PrivacyView: View {
             HStack {
                 Text("Enable DoH resolver").font(.caption)
                 Spacer()
-                Toggle("", isOn: dnsBinding(\.enabled))
-                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                Toggle("Enable DoH resolver", isOn: dnsBinding(\.enabled))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.mini)
             }
             if state.dnsSettings.enabled {
                 Picker("Provider", selection: dnsBinding(\.provider)) {
@@ -2825,7 +3018,7 @@ struct PrivacyView: View {
                 }
                 DNSStatsRow()
             }
-            Text("When enabled, Proxymate resolves domains via encrypted DNS to bypass ISP snooping and match resolved IPs against blacklists.")
+            Text("When enabled, Proxymate resolves hosts over DNS-over-HTTPS to check their IP addresses against IP blacklists. It does not change how your apps resolve DNS, and a host is checked from its second request on, once its address is cached.")
                 .font(.caption2).foregroundStyle(.tertiary)
         }
     }
@@ -2868,7 +3061,7 @@ struct PrivacyView: View {
     private func privacySection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title.uppercased())
-                .font(.caption2.weight(.bold))
+                .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
             content()
         }
@@ -2883,10 +3076,10 @@ struct PrivacyView: View {
         HStack(spacing: 8) {
             Text(label).font(.caption)
             Spacer(minLength: 8)
-            Toggle("", isOn: isOn)
+            Toggle(label, isOn: isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .controlSize(.mini)
         }
     }
 }
@@ -2905,7 +3098,7 @@ struct MITMExcludeSection: View {
         let _ = state.statsTick  // 1Hz dependency — TLSManager auto-excludes are not ObservableObject
         VStack(alignment: .leading, spacing: 6) {
             Divider().padding(.vertical, 4)
-            Text("BYPASS (skip MITM)").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+            Text("BYPASS (skip MITM)").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
 
             // Add new exclude
             HStack(spacing: 4) {
@@ -2933,14 +3126,18 @@ struct MITMExcludeSection: View {
                 Text("User excludes:").font(.caption2).foregroundStyle(.secondary)
                 ForEach(userExcludes, id: \.self) { host in
                     HStack(spacing: 4) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.red)
-                            .font(.caption2)
-                            .onTapGesture {
-                                var s = state.mitmSettings
-                                s.excludeHosts.removeAll { $0 == host }
-                                state.updateMITM(s)
-                            }
+                        Button {
+                            var s = state.mitmSettings
+                            s.excludeHosts.removeAll { $0 == host }
+                            state.updateMITM(s)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.red)
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(host) from the exclusions")
+                        .accessibilityLabel("Remove \(host)")
                         Text(host).font(.system(.caption, design: .monospaced))
                     }
                 }
@@ -2967,6 +3164,23 @@ struct MITMExcludeSection: View {
             } label: {
                 Text("Default excludes (\(defaultExcludes.count))").font(.caption2).foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+extension LogEntry.Level {
+    var displayName: String {
+        switch self {
+        case .info:  return "Info"
+        case .warn:  return "Warning"
+        case .error: return "Error"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .info:  return "info.circle"
+        case .warn:  return "exclamationmark.triangle"
+        case .error: return "xmark.octagon"
         }
     }
 }

@@ -241,8 +241,8 @@ ICON_COUNT=$(ls proxymate/Assets.xcassets/AppIcon.appiconset/*.png 2>/dev/null |
 [[ $ICON_COUNT -ge 10 ]] && pass "App icon: $ICON_COUNT PNG sizes" || fail "Missing app icon PNGs: $ICON_COUNT"
 
 # Menu bar icon
-[[ -f proxymate/Assets.xcassets/MenuBarIcon.imageset/menubar.png ]] && \
-    pass "Menu bar icon: template PNG" || fail "Missing menu bar icon"
+[[ -f proxymate/Assets.xcassets/MenuBarIcon.imageset/menubar.svg ]] && \
+    pass "Menu bar icon: vector template" || fail "Missing menu bar icon"
 
 # SVG source
 [[ -f proxymate.svg ]] && pass "SVG source icon in repo" || fail "Missing proxymate.svg"

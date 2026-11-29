@@ -32,6 +32,10 @@ final class AppState: ObservableObject {
     @Published var socks5Settings = SOCKS5Settings()
     @Published var beaconingSettings = BeaconingSettings()
     @Published var c2Settings = C2Settings()
+    /// Whether macOS trusts the Root CA (checked with SecTrust, not assumed).
+    @Published var caTrusted = false
+    /// A trust or remove request is waiting for the macOS dialog.
+    @Published var caTrustBusy = false
     @Published var aiAgentSettings = AIAgentSettings()
     @Published var loopBreakerSettings = LoopBreakerSettings()
     @Published var processRules: [ProcessRule] = []
@@ -98,7 +102,23 @@ final class AppState: ObservableObject {
         var aiTotalCostUSD: Double = 0
         var beaconingAlerts: Int = 0
         var c2Detections: Int = 0
+        /// Responses the proxy blocked, whatever the reason (see .denied).
+        var requestsDenied: Int = 0
         var enabledSince: Date?
+
+        /// Requests seen since Enable: allowed plus blocked. For HTTPS
+        /// without TLS interception one tunnel counts as one request.
+        var totalRequests: Int { requestsAllowed + requestsDenied }
+
+        /// Traffic counters start again at every Enable so every number on
+        /// the Stats tab covers the same period. AI figures are left alone:
+        /// the AI tab has its own reset.
+        mutating func resetTraffic(since date: Date) {
+            let ai = (aiRequests, aiBlocked, aiTotalCostUSD)
+            self = Stats()
+            (aiRequests, aiBlocked, aiTotalCostUSD) = ai
+            enabledSince = date
+        }
     }
 
     // MARK: - Persistence keys
@@ -163,9 +183,9 @@ final class AppState: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self, let days, days < 30 else { return }
                 if days <= 0 {
-                    self.log(.error, "CA certificate has EXPIRED — regenerate to continue MITM interception")
+                    self.log(.error, "CA certificate has expired. Regenerate it to continue TLS interception.")
                 } else {
-                    self.log(.warn, "CA certificate expires in \(days) days — consider regenerating soon")
+                    self.log(.warn, "CA certificate expires in \(days) days. Consider regenerating it soon.")
                 }
             }
         }
@@ -197,6 +217,7 @@ final class AppState: ObservableObject {
 
         // Check MITM CA status
         mitmSettings.caInstalled = TLSManager.shared.isCAInstalled
+        refreshCATrust()
 
         // Load cached blacklists from disk, then refresh stale ones
         BlacklistManager.shared.loadCachedSources(blacklistSources)
@@ -285,16 +306,23 @@ final class AppState: ObservableObject {
 
     // MARK: - Toggle
 
+    /// Logs a failure the user acted on and shows it in the panel, so a
+    /// failed Enable or Disable is not visible only in the Logs tab.
+    func notify(_ level: LogEntry.Level, _ message: String) {
+        log(level, message)
+        ToastState.shared.showProblem(message, isError: level == .error)
+    }
+
     func toggle() async {
         if isEnabled { await disable() } else { await enable() }
     }
 
     func enable() async {
         guard let proxy = selectedProxy else {
-            log(.warn, "No proxy selected"); return
+            notify(.warn, "No proxy selected"); return
         }
         guard let upstreamPort = UInt16(exactly: proxy.port) else {
-            log(.error, "Invalid upstream port \(proxy.port)"); return
+            notify(.error, "Invalid upstream port \(proxy.port)"); return
         }
 
         isBusy = true
@@ -329,9 +357,10 @@ final class AppState: ObservableObject {
             )
         } catch {
             sidecarTask?.cancel()
-            log(.error, "Local proxy start failed: \(error.localizedDescription)"); return
+            notify(.error, "Local proxy start failed: \(error.localizedDescription)"); return
         }
         localPort = port
+        pushDetectionSettings()
 
         let synthetic = ProxyConfig(
             name: "Proxymate (local)", host: "127.0.0.1",
@@ -354,7 +383,7 @@ final class AppState: ObservableObject {
             try await ProxyManager.enable(proxy: synthetic, pacURL: pacURL)
         } catch {
             sidecarTask?.cancel()
-            log(.error, "System proxy apply failed: \(error.localizedDescription)")
+            notify(.error, "System proxy apply failed: \(error.localizedDescription)")
             localProxy.stop(); localPort = nil; return
         }
 
@@ -373,7 +402,7 @@ final class AppState: ObservableObject {
                 do { _ = try await task.value }
                 catch {
                     await MainActor.run {
-                        self?.log(.warn, "Local Squid sidecar not started: \(error.localizedDescription) — upstream must be reachable by other means")
+                        self?.notify(.warn, "Local Squid sidecar not started: \(error.localizedDescription). The upstream must be reachable another way.")
                     }
                 }
             }
@@ -381,8 +410,13 @@ final class AppState: ObservableObject {
 
         isEnabled = true
         UserDefaults.standard.set(true, forKey: "proxymate.wasEnabled")
-        stats.enabledSince = Date()
-        log(.info, "Enabled — local 127.0.0.1:\(port) → upstream \(proxy.name) (\(proxy.host):\(proxy.port))")
+        stats.resetTraffic(since: Date())
+        timeSeries.reset()
+        HostMemory.shared.reset()
+        // disable() stops the 6-hour list refresh; start it again here, or
+        // lists stop refreshing after the first Disable until a relaunch.
+        scheduleBlacklistRefresh()
+        log(.info, "Enabled: local 127.0.0.1:\(port) → upstream \(proxy.name) (\(proxy.host):\(proxy.port))")
 
         // Start SOCKS5 if enabled
         if socks5Settings.enabled {
@@ -417,7 +451,7 @@ final class AppState: ObservableObject {
                     try SquidSidecar.shared.start(listenPort: port)
                 }.value
             } catch {
-                log(.warn, "Local Squid sidecar not started: \(error.localizedDescription) — upstream must be reachable by other means")
+                notify(.warn, "Local Squid sidecar not started: \(error.localizedDescription). The upstream must be reachable another way.")
             }
         }
         // Local mitmproxy on :8080 is started inside LocalProxy.start when
@@ -462,7 +496,7 @@ final class AppState: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         do { try await ProxyManager.disable() } catch {
-            log(.error, "System proxy disable failed: \(error.localizedDescription)")
+            notify(.error, "System proxy disable failed: \(error.localizedDescription)")
         }
         localProxy.stop()
         socks5Listener.stop()
@@ -513,22 +547,23 @@ final class AppState: ObservableObject {
             stats.requestsAllowed += 1
             timeSeries.recordAllowed()
             // No log — allowed requests are the norm, not worth logging individually
+        case .denied:
+            stats.requestsDenied += 1
+            timeSeries.recordBlocked()
         case .blocked(let host, let ruleName):
             stats.requestsBlocked += 1
-            timeSeries.recordBlocked()
             let wafKey = "WAF|\(host)|\(ruleName)"
             if !markSeen(wafKey) {
-                log(.warn, "BLOCKED \(host) — \(ruleName)", host: host)
+                log(.warn, "BLOCKED \(host) (\(ruleName))", host: host)
                 NotificationManager.shared.notifyBlock(host: host, ruleName: ruleName)
                 WebhookManager.shared.sendBlock(host: host, ruleName: ruleName)
             }
         case .blacklisted(let host, let sourceName, let category):
             stats.blacklistBlocked += 1
-            timeSeries.recordBlocked()
             // Log only first block per host (suppress repeats like exp-tas.com x30)
             let blKey = "BL|\(host)"
             if !markSeen(blKey) {
-                log(.warn, "BLACKLIST \(host) — \(sourceName) [\(category)]", host: host)
+                log(.warn, "BLACKLIST \(host) (\(sourceName)) [\(category)]", host: host)
                 NotificationManager.shared.notifyBlock(host: host, ruleName: "\(sourceName) [\(category)]")
                 WebhookManager.shared.sendBlock(host: host, ruleName: "\(sourceName) [\(category)]")
             }
@@ -574,7 +609,7 @@ final class AppState: ObservableObject {
             }
         case .aiBlocked(let host, let provider, let reason):
             stats.aiBlocked += 1
-            log(.warn, "AI BLOCKED \(provider) \(host) — \(reason)", host: host)
+            log(.warn, "AI BLOCKED \(provider) \(host) (\(reason))", host: host)
             NotificationManager.shared.notifyBudget(provider: provider, reason: reason)
             WebhookManager.shared.sendBudget(provider: provider, reason: reason)
         case .aiUsage(let provider, let model, let prompt, let completion, let cost):
@@ -594,7 +629,7 @@ final class AppState: ObservableObject {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             guard let self else { return }
-            self.log(.warn, "Memory pressure detected — flushing caches")
+            self.log(.warn, "Memory pressure detected, flushing caches")
             CacheManager.shared.purgeAll()
             DiskCache.shared.purgeAll()
         }
@@ -620,9 +655,9 @@ final class AppState: ObservableObject {
             let wasLow = isLowPowerMode
             isLowPowerMode = capacity < 10 && !isCharging
             if isLowPowerMode && !wasLow {
-                log(.warn, "Low battery (\(capacity)%) — suspending heavy logging and process resolution")
+                log(.warn, "Low battery (\(capacity)%): suspending heavy logging and process resolution")
             } else if !isLowPowerMode && wasLow {
-                log(.info, "Battery OK — resuming full operation")
+                log(.info, "Battery OK: resuming full operation")
             }
         }
     }
@@ -656,7 +691,16 @@ final class AppState: ObservableObject {
 
     func updateMITM(_ s: MITMSettings) {
         mitmSettings = s; save()
-        if isEnabled { localProxy.updateMITM(s) }
+        guard isEnabled else { return }
+        localProxy.updateMITM(s) { [weak self] error in
+            guard let self, let error else { return }
+            var off = self.mitmSettings
+            off.enabled = false
+            self.mitmSettings = off
+            self.save()
+            self.localProxy.updateMITM(off)
+            self.notify(.error, "TLS interception could not start: \(error.localizedDescription)")
+        }
     }
 
     func generateMITMCA() {
@@ -676,6 +720,7 @@ final class AppState: ObservableObject {
                     self.save()
                     self.log(.info, "Root CA generated and stored in Keychain")
                     self.generatingMITMCA = false
+                    self.refreshCATrust()
                 }
             } catch {
                 await MainActor.run {
@@ -687,17 +732,79 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Removes this user's trust in the CA first, then the CA itself. If
+    /// macOS keeps trusting it (dialog cancelled, or trust set in another
+    /// domain), nothing is deleted, so a CA the system trusts never loses its
+    /// file and stays removable from the app.
     func removeMITMCA() {
-        TLSManager.shared.removeCA()
-        mitmSettings.caInstalled = false
-        mitmSettings.enabled = false
-        save()
-        if isEnabled { localProxy.updateMITM(mitmSettings) }
-        log(.info, "Root CA removed from Keychain")
+        guard !caTrustBusy else { return }
+        caTrustBusy = true
+        Task { [weak self] in
+            let wasTrusted = await Task.detached(priority: .userInitiated) {
+                TLSManager.shared.isCATrusted()
+            }.value
+            let untrustError: String? = wasTrusted
+                ? await Task.detached(priority: .userInitiated) { TLSManager.shared.untrustCA() }.value
+                : nil
+            let stillTrusted = wasTrusted
+                ? await Task.detached(priority: .userInitiated) { TLSManager.shared.isCATrusted() }.value
+                : false
+            guard let self else { return }
+            self.caTrustBusy = false
+            if stillTrusted {
+                self.notify(.error, "The Root CA was not removed because macOS still trusts it: \(untrustError ?? "trust setting not removed"). Remove its trust in Keychain Access, then try again.")
+                return
+            }
+            TLSManager.shared.removeCA()
+            self.mitmSettings.caInstalled = false
+            self.mitmSettings.enabled = false
+            self.caTrusted = false
+            self.save()
+            if self.isEnabled { self.localProxy.updateMITM(self.mitmSettings) }
+            self.log(.info, "Root CA removed")
+        }
     }
 
+    /// Asks macOS to trust the CA for this user and reports the outcome.
     func trustMITMCA() {
-        TLSManager.shared.promptUserToTrust()
+        guard !caTrustBusy else { return }
+        caTrustBusy = true
+        Task { [weak self] in
+            let error = await Task.detached(priority: .userInitiated) {
+                TLSManager.shared.trustCA()
+            }.value
+            let trusted = await Task.detached(priority: .userInitiated) {
+                TLSManager.shared.isCATrusted()
+            }.value
+            guard let self else { return }
+            self.caTrustBusy = false
+            self.caTrusted = trusted
+            if let error {
+                self.notify(.error, "The Root CA was not trusted: \(error)")
+            } else if trusted {
+                self.log(.info, "Root CA trusted for this user")
+            } else {
+                self.notify(.warn, "macOS accepted the request but does not report the Root CA as trusted.")
+            }
+        }
+    }
+
+    /// Records a CA generated outside generateMITMCA (the setup wizard), so
+    /// the Privacy tab shows it instead of offering to generate another.
+    func noteCAGenerated() {
+        mitmSettings.caInstalled = true
+        save()
+        refreshCATrust()
+    }
+
+    /// Re-reads whether macOS trusts the CA, off the main thread.
+    func refreshCATrust() {
+        Task { [weak self] in
+            let trusted = await Task.detached(priority: .utility) {
+                TLSManager.shared.isCAInstalled && TLSManager.shared.isCATrusted()
+            }.value
+            self?.caTrusted = trusted
+        }
     }
 
     /// Copy the Root CA PEM into ~/Downloads and reveal it in Finder so the
@@ -716,7 +823,7 @@ final class AppState: ObservableObject {
             NSWorkspace.shared.selectFile(dest, inFileViewerRootedAtPath: "")
             log(.info, "Root CA exported to \(dest)")
         } catch {
-            log(.error, "Export CA failed: \(error.localizedDescription)")
+            notify(.error, "Export CA failed: \(error.localizedDescription)")
         }
     }
 
@@ -810,12 +917,16 @@ final class AppState: ObservableObject {
     /// Used from enable() when PAC is enabled, so the URL can be batched
     /// into the same osascript invocation that sets the web proxy and we
     /// only ask for one admin password total.
-    private func startPACListenerOnly(proxyPort: UInt16) {
-        let directDomains = allowlist.filter(\.enabled).compactMap { entry -> String? in
-            let p = entry.pattern
-            guard !p.contains("/") else { return nil }
-            return p
+    /// Allowlist entries that PAC sends DIRECT (CIDR ranges cannot be
+    /// expressed there).
+    private var pacDirectDomains: [String] {
+        allowlist.filter(\.enabled).compactMap { entry -> String? in
+            entry.pattern.contains("/") ? nil : entry.pattern
         }
+    }
+
+    private func startPACListenerOnly(proxyPort: UInt16) {
+        let directDomains = pacDirectDomains
         let socks5Port = socks5Settings.enabled ? UInt16(socks5Settings.port) : 0
         PACServer.shared.start(settings: pacSettings, proxyPort: proxyPort,
                                 socks5Port: socks5Port, directDomains: directDomains)
@@ -846,15 +957,27 @@ final class AppState: ObservableObject {
 
     func updateC2(_ s: C2Settings) {
         c2Settings = s; save()
+        pushDetectionSettings()
     }
 
     func updateBeaconing(_ s: BeaconingSettings) {
         beaconingSettings = s; save()
         BeaconingDetector.shared.configure(s)
+        pushDetectionSettings()
     }
 
     func updateAIAgentSettings(_ s: AIAgentSettings) {
         aiAgentSettings = s; save()
+        pushDetectionSettings()
+    }
+
+    /// Hands the detection settings and shadow mode to the running proxy.
+    /// Called right after it starts (syncRulesToListeners skips until
+    /// isEnabled is set, so shadow mode chosen before Enable was not
+    /// applied) and on every change.
+    private func pushDetectionSettings() {
+        localProxy.updateDetectionSettings(c2: c2Settings, beaconing: beaconingSettings, aiAgents: aiAgentSettings)
+        localProxy.updateShadowMode(wafShadowMode)
     }
 
     // MARK: - Cloud sync
@@ -950,7 +1073,7 @@ final class AppState: ObservableObject {
                     if self.isEnabled { self.localProxy.updateRules(self.rules) }
                     self.log(.info, "Imported \(r.rules.count) rules from URL (\(r.skipped) skipped)")
                 case .failure(let err):
-                    self.log(.error, "Import failed: \(err.localizedDescription)")
+                    self.notify(.error, "Import failed: \(err.localizedDescription)")
                 }
             }
         }
@@ -1036,6 +1159,9 @@ final class AppState: ObservableObject {
         socks5Listener.updateRules(rules)
         socks5Listener.updateAllowlist(allowlist)
         socks5Listener.updateBlacklists(blacklistSources)
+        // The PAC file is generated per request, so an Allowlist change
+        // reaches it here; it was only read when PAC started.
+        PACServer.shared.updateDirectDomains(pacDirectDomains)
     }
 
     // MARK: - Blacklists
@@ -1043,6 +1169,9 @@ final class AppState: ObservableObject {
     func addBlacklistSource(_ s: BlacklistSource) {
         blacklistSources.append(s); save()
         syncRulesToListeners()
+        // Download now: otherwise a new list blocks nothing until the next
+        // launch or the 6-hour sweep.
+        if s.enabled { refreshBlacklist(s.id) }
     }
 
     func removeBlacklistSource(_ id: UUID) {
@@ -1057,6 +1186,8 @@ final class AppState: ObservableObject {
             blacklistSources[i].enabled.toggle()
             save()
             syncRulesToListeners()
+            let s = blacklistSources[i]
+            if s.enabled && s.lastUpdated == nil { refreshBlacklist(s.id) }
         }
     }
 
@@ -1066,7 +1197,11 @@ final class AppState: ObservableObject {
         blacklistSources.append(contentsOf: new)
         save()
         syncRulesToListeners()
+        if new.isEmpty {
+            ToastState.shared.show("All built-in lists are already added", icon: "checkmark")
+        }
         log(.info, "Added \(new.count) built-in blacklist sources")
+        for s in new where s.enabled { refreshBlacklist(s.id) }
     }
 
     func refreshBlacklist(_ id: UUID) {
@@ -1082,12 +1217,17 @@ final class AppState: ObservableObject {
                     if let i = self.blacklistSources.firstIndex(where: { $0.id == id }) {
                         self.blacklistSources[i].lastUpdated = Date()
                         self.blacklistSources[i].entryCount = count
+                        self.blacklistSources[i].lastError = nil
                         self.save()
                     }
                     self.log(.info, "\(source.name): \(count) entries loaded")
                     ToastState.shared.show("\(source.name): \(count) entries", icon: "arrow.clockwise")
                 case .failure(let err):
-                    self.log(.error, "\(source.name) refresh failed: \(err.localizedDescription)")
+                    if let i = self.blacklistSources.firstIndex(where: { $0.id == id }) {
+                        self.blacklistSources[i].lastError = err.localizedDescription
+                        self.save()
+                    }
+                    self.notify(.error, "\(source.name) download failed: \(err.localizedDescription)")
                 }
             }
         }
@@ -1176,11 +1316,16 @@ final class AppState: ObservableObject {
         syncRulesToListeners()
     }
 
+    /// "Allow host" from the Logs tab. It adds an Allowlist entry, the one
+    /// list the Allow tab shows and PAC bypass reads; it used to add a
+    /// WAF Allow Domain rule, which neither showed there nor bypassed PAC.
     func addAllowRule(_ host: String) {
-        let rule = WAFRule(name: "Allow \(host)", kind: .allowDomain,
-                           pattern: host, category: "Allowlist")
-        addRule(rule)
-        log(.info, "Allowlisted \(host)")
+        let h = host.lowercased()
+        guard !allowlist.contains(where: { $0.pattern.lowercased() == h }) else {
+            log(.info, "\(host) is already on the Allowlist")
+            return
+        }
+        addAllowEntry(AllowEntry(pattern: h, note: "Allowed from the Logs tab"))
     }
 
     func removeRule(_ id: WAFRule.ID) {
@@ -1281,7 +1426,11 @@ final class AppState: ObservableObject {
         if let s = decodeDefaults(PACSettings.self, key: pacKey) { pacSettings = s }
         if let s = decodeDefaults(SOCKS5Settings.self, key: socks5Key) { socks5Settings = s }
         if let s = decodeDefaults(BeaconingSettings.self, key: beaconingKey) { beaconingSettings = s }
+        let c2Migrated = C2Settings.migrateSavedBlockToAlert(defaults: d, key: c2Key)
         if let s = decodeDefaults(C2Settings.self, key: c2Key) { c2Settings = s }
+        if c2Migrated {
+            log(.info, "C2 detection now alerts instead of blocking, the new default. Choose Block again under WAF → Threats if you want it.")
+        }
         if let arr: [ProcessRule] = decodeDefaults([ProcessRule].self, key: processRulesKey) { processRules = arr }
         if let s = decodeDefaults(LoopBreakerSettings.self, key: loopBreakerKey) { loopBreakerSettings = s }
         if let s = decodeDefaults(CloudSyncSettings.self, key: cloudSyncKey) { cloudSyncSettings = s }

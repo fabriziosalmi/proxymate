@@ -1,6 +1,6 @@
 ---
 layout: home
-title: Proxymate — Privacy-first macOS proxy
+title: "Proxymate: Privacy-first macOS proxy"
 
 hero:
   name: "Proxymate"
@@ -25,12 +25,12 @@ features:
       src: /icons/shield.svg
       alt: Shield
     title: Web Application Firewall
-    details: Block domains, IPs, and content patterns with O(1) rule matching. Ships with curated lists (Steven Black, NoCoin, URLhaus, TOR exits) from 18 built-in feeds.
+    details: Block domains, IPs, and content patterns. Ships with curated lists (Steven Black, NoCoin, URLhaus, TOR exits) from 18 built-in feeds.
   - icon:
       src: /icons/lock.svg
       alt: Lock
     title: Transparent TLS Interception
-    details: Per-installation root CA stored AES-encrypted, Keychain-bound. Forges leaf certs on demand via an embedded mitmproxy sidecar. Auto-excludes pinned apps.
+    details: Per-installation root CA stored AES-encrypted, Keychain-bound. Forges leaf certs on demand via an embedded mitmproxy sidecar. Ships with a default exclude list for hosts that pin certificates.
   - icon:
       src: /icons/brain.svg
       alt: AI brain
@@ -40,12 +40,12 @@ features:
       src: /icons/eye.svg
       alt: Privacy
     title: Privacy Header Rewriting
-    details: Strip trackers, inject DNT + GPC, rewrite User-Agent, filter tracking cookies. Per-host policy, configurable in seconds.
+    details: Strip trackers, inject DNT + GPC, rewrite User-Agent, filter tracking cookies. Global settings that apply to plain HTTP requests.
   - icon:
       src: /icons/bolt.svg
       alt: Fast
-    title: Sub-millisecond Overhead
-    details: Aho-Corasick for content matching, connection pool with LRU keepalive, in-process L1 + SQLite L2 cache.
+    title: Matching and Caching
+    details: Aho-Corasick for content matching, an in-memory L1 cache and a SQLite L2 disk cache.
   - icon:
       src: /icons/target.svg
       alt: Threat detection
@@ -55,7 +55,7 @@ features:
       src: /icons/compass.svg
       alt: Routing
     title: Multi-Upstream Pool
-    details: Round-robin, weighted, failover, lowest-latency, least-connections and random routing across multiple upstream proxies. Per-pool health checks with failure and recovery thresholds.
+    details: Upstream pools with per-host routing overrides. The router supports round-robin, weighted, failover, lowest-latency, least-connections and random strategies with health checks; the app creates one-member pools in this release.
   - icon:
       src: /icons/waves.svg
       alt: Protocols

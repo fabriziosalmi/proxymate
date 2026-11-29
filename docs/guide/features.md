@@ -5,19 +5,20 @@ A one-page tour of every capability. Grouped by layer; each section links to dee
 ## Traffic layer
 
 - **HTTP/HTTPS forward proxy** on a random loopback port, bound to 127.0.0.1 only
-- **SOCKS5 listener** (RFC 1928) on a separate port for apps that prefer SOCKS
+- **SOCKS5 listener** (RFC 1928, CONNECT only) on a separate port for apps that prefer SOCKS. Off by default, with no switch in the app; it applies fewer checks than the HTTP proxy (see the [walkthrough](/guide/walkthrough#socks5-listener))
 - **CONNECT tunnels** for TLS, with optional MITM interception per-host
 - **Chunked Transfer-Encoding**, keep-alive, pipelining
 - **IPv6** end-to-end (address literals, CIDR in allowlist, NWConnection IPv6)
 
 ## Filtering layer
 
-- **Block Domain** rules with O(1) Set lookup, populated from the built-in blacklist feeds
-- **Block IP** rules with CIDR range matching
-- **Block Content** rules using Aho-Corasick multi-pattern search (URL + headers + body)
-- **Mock action** — stealth 200 OK so trackers don't retry
-- **Shadow mode** — log-only evaluation, useful for rule authoring without breaking traffic
-- **Allowlist** with domain + CIDR entries, evaluated first
+- **Block Domain** rules: a domain and all its subdomains
+- **Block IP** rules: exact match of an IP literal against the request host (no CIDR, no DNS resolution)
+- **Block Content** rules using Aho-Corasick multi-pattern search (URL, headers, and the start of the body for plain HTTP)
+- **Block Regex** rules over the same text
+- **Mock action**: stealth 200 OK so trackers don't retry
+- **Shadow mode**: one global switch. Matches by Block Domain, Block IP, Block Content, Block Regex and Mock rules, by blacklist feeds and by the resolved-IP blacklist check are logged as warnings and the request is forwarded
+- **Allowlist** with domain, IP and CIDR entries. An allowed host skips mock rules, block rules, blacklists and the DNS-to-IP check. Exfiltration scanning, C2 detection, beaconing detection, the loop breaker and AI policy still apply. See [WAF rules](/reference/rules.md)
 
 ## Blacklist feeds
 
@@ -46,14 +47,13 @@ A one-page tour of every capability. Grouped by layer; each section links to dee
 
 ## Privacy layer
 
-Per-host policy. Every option is a checkbox.
+These options are global settings, not per-host policy. They rewrite plain HTTP requests only. HTTPS tunnels are not rewritten, with or without MITM. Every option is a checkbox.
 
 - Strip `User-Agent` (rewrite to a configurable stock value)
 - Strip `Referer` (fully, origin-only, or keep)
 - Inject `DNT: 1` and `Sec-GPC: 1`
-- Filter tracking cookies by prefix (`_ga`, `_fbp`, `utma`, `fbm_`, …)
-- Rewrite `ETag` (cache-busting tracker)
-- Strip `Accept-Language` minor variants that enable fingerprinting
+- Filter tracking cookies by name: the underscore entries are prefixes (`_ga`, `_gid`, `_gat`, `_gcl`, `__utm`, `_fbp`, `_fbc`, `_pin_unauth`, `_tt_`, `_uet`), and `fr` is matched as a whole name
+- Strip ETag: removes the conditional request headers `If-None-Match` and `If-Match`
 
 ## TLS interception (MITM)
 
@@ -61,12 +61,13 @@ Per-host policy. Every option is a checkbox.
 - AES-256 encrypted at rest; passphrase in Keychain
 - Leaf certs forged on demand per hostname, with SAN
 - Bundled `mitmproxy` sidecar (88 MB, Python 3.14, OpenSSL 3.5) handles the TLS dance
-- Auto-exclude for pinned apps, `*.apple.com`, banking, `*.signal.org`, etc.
+- Default exclude list for hosts that pin certificates or break under interception (`*.apple.com`, banking wildcards, `*.signal.org`, etc.), editable in Preferences
+- A built-in list of 63 domains that are never intercepted (see [Everything else](#everything-else))
 - Curated streaming-media exclude list (RAI, Mediaset, La7, Netflix, Spotify, Twitch, YouTube media CDN, Disney+, DAZN, Brightcove, Akamai media subdomains)
-- Runtime auto-exclude after 3 consecutive pinning failures per host
-- Runtime auto-exclude on streaming-media `Content-Type` (`audio/*`, `video/*`, HLS `m3u8`, DASH `mpd`) — catches webradio, podcasts, independent broadcasters, any stream the hand-curated list misses. 0.9.58 hardens the signal with magic-byte corroboration (HTML/JSON tagged as audio is refused) and a 2-response / 60 s threshold so a one-off notification MP3 doesn't disable MITM for the whole host
+- Runtime auto-exclude on streaming-media `Content-Type` (`audio/*`, `video/*`, HLS `m3u8`, DASH `mpd`): catches webradio, podcasts, independent broadcasters, any stream the hand-curated list misses. 0.9.58 hardens the signal with magic-byte corroboration (HTML/JSON tagged as audio is refused) and a 2-response / 60 s threshold so a one-off notification MP3 doesn't disable MITM for the whole host
+- With MITM enabled, mitmproxy decrypts the traffic and reports request and response events to Proxymate. They are used for logging and AI usage accounting. Block rules, content rules and exfiltration scanning see only the CONNECT request for HTTPS
 - **Browser compatibility hardening** (0.9.54 – 0.9.58): `Alt-Svc` stripped to keep browsers on HTTP/2 inside the tunnel, HTTP/2 disabled on the downstream leg to prevent connection coalescing across hosts, one-click **Export Root CA** for Firefox import
-- **Export** button in Preferences → TLS Interception writes `~/Downloads/proxymate-ca.pem` and reveals it in Finder — ready to drag-drop into Firefox's Certificate Authorities
+- **Export** button in Preferences → TLS Interception writes `~/Downloads/proxymate-ca.pem` and reveals it in Finder, ready to drag-drop into Firefox's Certificate Authorities
 
 See [security model](/guide/security.md) for the full CA lifecycle and [MITM & browser trust](/guide/mitm-browser-trust.md) for the Firefox / HSTS / HTTP/3 / coalescing writeup.
 
@@ -75,7 +76,7 @@ See [security model](/guide/security.md) for the full CA lifecycle and [MITM & b
 - Detects Claude Code, Cursor, Codex, Continue.dev, Aider, MCP clients
 - Tracks OpenAI, Anthropic, Google, Mistral, Groq, Together, Deepseek, …
 - Per-token + per-request cost estimation (configurable per-provider pricing)
-- Agent loop breaker — identical-request rapid-fire threshold
+- Agent loop breaker: identical-request rapid-fire threshold
 - Budget caps with block action when exceeded
 - Model allowlist/blocklist per provider
 
@@ -83,16 +84,15 @@ See [security model](/guide/security.md) for the full CA lifecycle and [MITM & b
 
 - **Persistent logger** (JSONL + OSLog), rotates at 2 MB, keeps 5 files
 - **Prometheus metrics** server on a configurable local port
-- **Webhook events** for allow / block / AI detection / C2 hit
+- **Webhook events**: `block` (rule, blacklist and beaconing hits), `exfiltration` (exfiltration and C2 hits) and `budget_exceeded` (AI budget or model blocks)
 - **macOS notifications** for high-severity events
 - **Stats tab** with real-time counters, per-host memory, latency histograms
 
 ## Threat detection
 
-- **Beaconing detector** — periodic callback patterns (interval + jitter)
-- **C2 framework fingerprints** — Cobalt Strike, Sliver, Mythic, Havoc, Empire
+- **Beaconing detector**: periodic callback patterns (interval + jitter)
+- **C2 framework fingerprints**: Cobalt Strike, Sliver, Mythic, Havoc, Empire
 - **Exfiltration scanner**: 7 pattern packs, 22 patterns (AWS, GitHub, Stripe, Slack and GCP keys, generic secrets, card numbers, PII)
-- **HSTS preload enforcement**: 63 high-value domains
 
 ## Caching
 
@@ -113,12 +113,14 @@ Multi-upstream pools with 6 load-balancing strategies:
 
 Per-pool health checks with configurable failure and recovery thresholds: a member is marked down after consecutive failures and returns after consecutive successes.
 
+The app creates pools with one member and has no control to add more in this release, so strategies and failover only matter for pools with several members. While any pool exists, it carries the traffic instead of the quick proxy.
+
 ## Everything else
 
 - PAC server (dynamic `proxy.pac` with smart bypass for LAN + VPN endpoints)
 - DNS-over-HTTPS (RFC 8484 JSON API, configurable resolver)
-- HSTS preload list (63 domains)
+- MITM exclusion list: 63 hand-picked domains (the code calls it the HSTS preload list) that are never intercepted. It is not an enforcement of browser HSTS preload
 - iCloud sync of rule sets and allowlist (NSUbiquitousKeyValueStore)
-- Process resolver — maps active port → app name in logs
-- Request fingerprinting (SHA256 of header order) — detect suspicious clients
-- Rule importer — hosts files, ABP, plain text
+- Process resolver: maps active port → app name in logs
+- Request fingerprinting (SHA256 of header order): detect suspicious clients
+- Rule importer: hosts files, Adblock Plus, plain domains, plain IPs

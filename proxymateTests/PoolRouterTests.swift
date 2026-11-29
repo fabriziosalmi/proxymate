@@ -48,3 +48,19 @@ final class PoolModelTests: XCTestCase {
         XCTAssertFalse("example.com".hasSuffix("." + suffix))
     }
 }
+
+/// The pool that receives traffic is the one marked default, otherwise the
+/// first; the header names it, so both must agree with the router.
+final class TrafficPoolTests: XCTestCase {
+    private func pool(_ name: String, isDefault: Bool = false) -> UpstreamPool {
+        UpstreamPool(name: name, members: [], strategy: .roundRobin,
+                     healthCheck: HealthCheckConfig(), isDefault: isDefault)
+    }
+
+    func testTrafficPoolIsTheDefaultOtherwiseTheFirst() {
+        XCTAssertNil(PoolRouter.trafficPool(in: []))
+        let a = pool("a"), b = pool("b", isDefault: true)
+        XCTAssertEqual(PoolRouter.trafficPool(in: [a, b])?.id, b.id)
+        XCTAssertEqual(PoolRouter.trafficPool(in: [a, pool("c")])?.id, a.id)
+    }
+}

@@ -33,7 +33,7 @@ export default defineConfig({
       : []),
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/proxymate/logo.svg' }],
     ['meta', { name: 'theme-color', content: '#0A84FF' }],
-    ['meta', { property: 'og:title', content: 'Proxymate — Privacy-first macOS proxy' }],
+    ['meta', { property: 'og:title', content: 'Proxymate: Privacy-first macOS proxy' }],
     ['meta', { property: 'og:description', content: 'WAF, MITM, AI tracker, zero telemetry. Notarized for macOS 26.' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { name: 'color-scheme', content: 'dark light' }],

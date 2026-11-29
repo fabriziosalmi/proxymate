@@ -1,13 +1,26 @@
 # Release notes
 
-## 0.9.61: quitting restores the network, and host matching fixes in the WAF
+## 0.9.62: five security fixes, a quit that restores the network, and screens that say what the app does
 
 *Unreleased*
+
+0.9.61 was never released; its changes ship in this version. Upgrade is recommended for every user.
 
 ### Security
 
 - **Host names that look like private IP addresses bypassed the allowlist, content rules and PAC mode** (GHSA-25pw-h3v7-mg9m). Host names were compared by prefix instead of being parsed as IP literals. `10.0.0.1.evil.com` matched an allowlist entry `10.0.0.0/8` (added by the setup wizard's "Corporate LAN" option), which skips every block. Block Content and regex rules skipped any host starting with `10.`, `127.` or `192.168.`. The PAC file sent such names `DIRECT`. Only `localhost`, `*.local` and real IPv4 literals are treated as local now.
 - **Blacklists did not block subdomains or listed IP addresses** (GHSA-932g-3h9p-j76f). The lookup's fast path held only exact domains, so subdomains of a listed domain and every IP list, including TOR exits, were never blocked.
+- **The exfiltration scanner switched its secret patterns off during normal browsing** (GHSA-vjwg-9667-78r8). A pattern that took longer than 50 microseconds on five scans was disabled until the app restarted. Ordinary 4 KB header blocks take up to 4.2 ms to scan, and after 30 such requests an AWS access key sent in a header was no longer detected. Every enabled pattern now runs on every request, on at most 64 KB of text.
+- **A process running as the user could replace the script Proxymate runs as root** (GHSA-mx77-fcr7-vj66, since 0.9.48). The script that changes the system proxy was written to a user-owned file and run as root once the administrator prompt was answered; the file stayed writable while the prompt was open. The script is now passed to osascript as a quoted argument, and nothing is written to disk.
+- **C2, beaconing and AI agent settings chosen in the app were not applied by the proxy** (GHSA-36h6-58xv-mjv9). An agent set to Block was let through, the beaconing Block action never applied, C2 detection could not be turned off, and shadow mode chosen before Enable was ignored. The settings now reach the proxy at start and on every change.
+
+### Changed behaviour
+
+- **C2 detection alerts instead of blocking by default.** Its path indicators (`/ga.js`, `/fwlink` and others) also match ordinary pages. Installations that kept the old Block default switch to Alert Only once, with a line in the log; Block stays one click away.
+- **Trusting the Root CA uses your user's trust settings.** On current macOS the old System keychain flow failed silently, so the CA was never trusted. Trust now adds the CA to the login keychain for your user, with the macOS dialog (password or Touch ID), and the panel reads "Root CA trusted" only when macOS reports it.
+- **Stats start at every Enable.** Every number on the Stats tab covers the same period, and the blocked total includes every reason.
+- **Allowlist entries no longer have Port and Protocol fields.** They were never checked for HTTP and HTTPS traffic; an entry allows the host on every port.
+- **TLS interception is described as observation only.** Decrypted traffic feeds AI token and cost figures and the log; rules, blacklists and secret scanning do not apply to it yet.
 
 ### Fixes
 
@@ -15,6 +28,21 @@
 - **Squid and mitmdump outlived the app.** A `kill` or `pkill` ended Proxymate without its cleanup, and a normal quit stopped the sidecars asynchronously, after the app had already exited. SIGTERM now quits through the normal cleanup, the sidecars are stopped before the app exits, and Squid exits within about a second instead of about 30.
 - **A left-over Squid was reused after a crash.** On the next start Proxymate found the old Squid on its port and adopted it as an external Squid, with the previous build's binary and configuration. It now stops its own left-over Squid first.
 - **Opening Proxymate force-killed the running instance**, skipping its cleanup. The older instance is now asked to quit and is forced only if it does not exit. The test host no longer quits a running Proxymate.
+- **The SOCKS5 listener closed as soon as it started.** It now accepts connections, also after a restart on the same port.
+- **Blacklist downloads accepted error pages.** A 404 or captive-portal page was read as a list. Downloads now require HTTPS, a 2xx answer, at most 64 MB and at least one entry, and a failure shows on the list.
+- **Long streams were cut after five minutes**, and finished sessions stayed in memory for five minutes. Sessions now end when they close or after five minutes without traffic.
+- **The shared cache could serve responses to authenticated requests to other apps**, and stored truncated bodies. Responses to requests with Authorization or Cookie, incomplete bodies and responses that vary are no longer shared.
+- **Beaconing in Block mode blocked only the first beacon.**
+- **AI daily and monthly budgets almost never applied.** Spend read through TLS interception did not count, every relaunch reset it, and Reset Stats lifted a block. The spend now counts, is saved, and Reset Stats asks first and keeps it. The loop breaker's per-minute cost cap now trips.
+- **Switches that did nothing.** Turning TLS interception on while the proxy runs starts it; the 6-hour list refresh restarts after Disable and Enable; `Allow <host>` in the Logs tab adds an Allowlist entry; Allowlist changes reach the PAC file; shadow mode also covers mock rules and the resolved-IP check; "Allow" in agent policies no longer audits; the tracking-cookie filter no longer removes cookies such as `frontend_session`; the Minimal setup profile no longer adds DNT, GPC or example rules.
+- **The header named the quick proxy while a pool carried the traffic.** It now names the pool.
+- **Crashes on out-of-range ports, a full disk or a Squid that cannot start** are replaced by errors.
+
+### Interface
+
+- Tabs and footer show icons with tooltips, Quit is on every tab (Cmd-Q) with a confirmation, failures of Enable, Disable, Squid and list downloads show as messages, and the menu bar icon is dimmed while Proxymate is off and drawn as a vector.
+- The Stats tab reads at a glance: since when, requests and blocked, a 10-minute chart, blocks by reason.
+- Compact switches, one type scale, a native log filter, switches on every list, names for VoiceOver on every control, and texts that match what each feature does on HTTP and HTTPS.
 
 ### Release
 

@@ -124,3 +124,20 @@ final class LoopBreakerTests: XCTestCase {
         }
     }
 }
+
+/// The app records AI cost after each response with recordCost; the
+/// per-minute cap must use it on the next request.
+final class LoopBreakerCostCapTests: XCTestCase {
+    func testRecordedCostTripsTheCapOnTheNextRequest() {
+        let breaker = AgentLoopBreaker()
+        var s = LoopBreakerSettings()
+        s.enabled = true
+        s.maxCostPerMinuteUSD = 1.0
+        breaker.configure(s)
+        XCTAssertNil(breaker.check(host: "api.openai.com", bodyData: nil))
+        breaker.recordCost(1.2)
+        let result = breaker.check(host: "api.openai.com", bodyData: nil)
+        XCTAssertEqual(result?.kind, .costRunaway)
+        XCTAssertEqual(result?.severity, .block)
+    }
+}

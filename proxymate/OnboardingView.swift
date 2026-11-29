@@ -18,7 +18,6 @@ struct OnboardingView: View {
     @State private var step = 0
     @State private var selectedProfile: Profile = .privacy
     @State private var privacyLevel: Double = 2  // 0=min, 1=moderate, 2=max
-    @State private var enableAI = true
     @State private var enableDNS = true
     @State private var proxyHost = ""
     @State private var proxyPort = "8080"
@@ -105,7 +104,7 @@ struct OnboardingView: View {
                     // cmd-W dismissing silently marked them done forever.
                     Button("Skip for now") { isPresented = false }
                         .buttonStyle(.plain).foregroundStyle(.tertiary)
-                        .accessibilityLabel("Skip the wizard — it will re-appear next launch")
+                        .accessibilityLabel("Skip the wizard. It appears again at the next launch.")
                 }
                 Spacer()
                 if step < totalSteps - 1 {
@@ -170,7 +169,7 @@ struct OnboardingView: View {
                 // Flag the empty-starting-state explicitly so users who pick
                 // Minimal don't reach the summary wondering why nothing is
                 // toggled on. They can still enable pieces manually afterwards.
-                Label("No blacklists, no privacy actions, no cache — you configure everything manually.",
+                Label("No blacklists, no privacy actions, no cache. You configure everything yourself.",
                       systemImage: "info.circle")
                     .font(.caption2).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -290,14 +289,13 @@ struct OnboardingView: View {
             Text("Track AI API usage, token costs, and detect coding agents.")
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
 
-            Toggle("Enable AI tracking", isOn: $enableAI)
-                .font(.caption).toggleStyle(.switch).controlSize(.small)
-
-            if enableAI {
+            // AI detection is always on; there is no setting that turns it
+            // off, so the step informs instead of offering a dead switch.
+            do {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("What we detect:").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                     aiFeature("OpenAI, Anthropic, Google + 8 more providers")
-                    aiFeature("Token counting + cost estimation")
+                    aiFeature("Token counting + cost estimation (needs TLS interception)")
                     aiFeature("Claude Code, Cursor, Copilot agent detection")
                     aiFeature("MCP traffic monitoring")
                     aiFeature("Runaway loop breaker")
@@ -318,6 +316,7 @@ struct OnboardingView: View {
     // MARK: - Step 5: Certificate (#37)
 
     @State private var certInstalling = false
+    @State private var certTrusting = false
     @State private var certTrusted = false
     @State private var certError: String?
 
@@ -330,22 +329,25 @@ struct OnboardingView: View {
     /// was about to happen one phase ago.
     private var certHeaderCopy: String {
         if certTrusted {
-            return "Done — the local CA is trusted system-wide. You can manage it later from Privacy → TLS Interception."
+            return "Done. macOS trusts the local CA for your user. You can manage it later from Privacy → TLS Interception."
+        }
+        if certTrusting {
+            return "Confirm in the macOS dialog (password or Touch ID) to trust the CA for your user."
         }
         if certInstalled {
-            return "Enter your admin password in the system dialog to add the CA to the System Keychain. We'll detect it automatically."
+            return "The local CA exists but macOS does not trust it yet."
         }
         if certInstalling {
             return "Creating a fresh root CA. The private key is stored encrypted in your login Keychain."
         }
-        return "To inspect encrypted HTTPS traffic, Proxymate needs to install a local root CA. Your admin password will be requested once to add it to the system keychain."
+        return "To decrypt HTTPS for observation (AI token counts and costs), Proxymate creates a local root CA and asks macOS to trust it for your user. macOS shows its own dialog."
     }
 
     private var stepCertificate: some View {
         VStack(spacing: 14) {
             Image(systemName: "lock.shield.fill")
                 .font(.title2).foregroundStyle(.orange)
-            Text("HTTPS Inspection").font(.headline)
+            Text("TLS Interception").font(.headline)
             Text(certHeaderCopy)
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .padding(.horizontal)
@@ -357,13 +359,16 @@ struct OnboardingView: View {
                 if certTrusted {
                     Label("Certificate installed & trusted", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green).font(.caption)
-                } else if certInstalled {
-                    // Keys + cert generated but system trust pending (user hasn't
-                    // entered admin password yet, or cancelled the dialog).
+                } else if certTrusting {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
                         Text("Waiting for trust confirmation…").font(.caption).foregroundStyle(.secondary)
                     }
+                } else if certInstalled {
+                    // The CA exists (this run or an earlier one) but is not
+                    // trusted: offer the trust step instead of a spinner.
+                    Button("Trust Certificate") { Task { await trustCertificate() } }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
                 } else if certInstalling {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
@@ -385,7 +390,7 @@ struct OnboardingView: View {
             // trust completes. Once the user is done, surfacing it again
             // is noise.
             if !certTrusted {
-                Text("Optional — HTTP-only monitoring works without it. You can always set this up later in Settings.")
+                Text("Optional. HTTP-only monitoring works without it, and you can set this up later in the Privacy tab.")
                     .font(.caption2).foregroundStyle(.tertiary).multilineTextAlignment(.center)
                     .padding(.horizontal)
             }
@@ -414,25 +419,39 @@ struct OnboardingView: View {
                 await MainActor.run {
                     certInstalling = false
                     certInstalled = true
+                    state.noteCAGenerated()
                 }
-                // Kick off the privileged trust install. promptUserToTrust
-                // spawns its own Task; we poll for completion rather than
-                // trying to bridge its result directly.
-                TLSManager.shared.promptUserToTrust()
-                await pollForTrust()
+                await trustCertificate()
             } catch {
                 await MainActor.run {
                     certInstalling = false
-                    certError = "Could not generate certificate — check logs."
+                    certError = "Could not generate the certificate. Check the log."
                 }
             }
         }
     }
 
-    /// Polls SecTrustEvaluate every 500 ms for up to 15 s. Succeeds as soon
-    /// as the system keychain reports the CA as trusted (i.e. the user
-    /// entered their admin password). Gives up silently after the timeout
-    /// so a cancelled or ignored prompt doesn't spin forever.
+    /// Asks macOS to trust the CA for this user. trustCA blocks until the
+    /// user answers the macOS dialog.
+    private func trustCertificate() async {
+        await MainActor.run { certError = nil; certTrusting = true }
+        let trustError = await Task.detached(priority: .userInitiated) {
+            TLSManager.shared.trustCA()
+        }.value
+        if let trustError {
+            await MainActor.run {
+                certTrusting = false
+                certError = "The CA was not trusted: \(trustError)"
+            }
+        } else {
+            await pollForTrust()
+            await MainActor.run { certTrusting = false }
+        }
+        await MainActor.run { state.refreshCATrust() }
+    }
+
+    /// Polls SecTrustEvaluate every 500 ms for up to 15 s after macOS
+    /// accepted the trust request, until it reports the CA as trusted.
     private func pollForTrust() async {
         for _ in 0..<30 {
             try? await Task.sleep(for: .milliseconds(500))
@@ -444,8 +463,7 @@ struct OnboardingView: View {
             }
         }
         await MainActor.run {
-            certError = "Admin prompt was cancelled or timed out. Install can be retried from Settings."
-            certInstalled = false
+            certError = "macOS did not report the CA as trusted. Try Trust Certificate again."
         }
     }
 
@@ -466,10 +484,9 @@ struct OnboardingView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 summaryRow("Profile", value: selectedProfile.rawValue)
-                summaryRow("Upstream", value: hasUpstream ? "\(proxyHost):\(proxyPort)" : "Direct")
+                summaryRow("Upstream", value: hasUpstream ? "\(proxyHost):\(proxyPort)" : "Bundled Squid")
                 summaryRow("Privacy", value: privacyLevel >= 2 ? "Maximum" : privacyLevel >= 1 ? "Moderate" : "Minimal")
                 summaryRow("DNS-over-HTTPS", value: enableDNS ? "Cloudflare" : "Off")
-                summaryRow("AI Tracking", value: enableAI ? "On" : "Off")
             }
             .padding(12)
             .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
@@ -532,11 +549,13 @@ struct OnboardingView: View {
 
     private func applyAndDismiss() {
         // Privacy settings based on slider
+        // Minimal promises no privacy actions and no example rules.
+        let minimal = selectedProfile == .minimal
         var privacy = PrivacySettings()
-        privacy.forceDNT = true
-        privacy.forceGPC = true
-        if privacyLevel >= 1 { privacy.stripTrackingCookies = true }
-        if privacyLevel >= 2 {
+        privacy.forceDNT = !minimal
+        privacy.forceGPC = !minimal
+        if !minimal && privacyLevel >= 1 { privacy.stripTrackingCookies = true }
+        if !minimal && privacyLevel >= 2 {
             privacy.stripUserAgent = true
             privacy.stripReferer = true
             privacy.refererPolicy = .originOnly
@@ -585,7 +604,7 @@ struct OnboardingView: View {
             state.refreshAllBlacklists()
         }
 
-        state.loadExampleRules()
+        if !minimal { state.loadExampleRules() }
         state.log(.info, "Onboarding complete: \(selectedProfile.rawValue) profile")
         // Persist the completion flag here, inside applyAndDismiss, so a
         // premature sheet dismissal (ESC, click outside, window close) never

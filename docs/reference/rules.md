@@ -6,110 +6,127 @@ Proxymate's rule engine evaluates every request against an ordered pipeline. You
 
 ### Block Domain
 
-Exact-match or wildcard-subdomain against the request's `Host` header.
+Matches the request host exactly, or any subdomain of it. The value is a plain domain name. A leading `*.` is not interpreted, so do not write one.
 
 ```
 Type:  Block Domain
 Value: doubleclick.net
-Match: all subdomains (*.doubleclick.net)
 ```
 
-Backed by a hashed `Set<String>` — O(1) lookup regardless of list size.
+This blocks `doubleclick.net` and every subdomain such as `ad.doubleclick.net`.
 
 ### Block IP
 
-CIDR range matching against the resolved destination IP. Useful for blocking TOR exits, known malware C2 ranges, or specific cloud providers.
+Exact string match of an IP literal against the request host. It applies only when the client asks for the address itself, for example `http://203.0.113.7/` or `CONNECT 203.0.113.7:443`. There is no CIDR matching and no DNS resolution: a request for a name that resolves to that address is not matched. CIDR ranges are supported in the allowlist only.
 
 ```
 Type:  Block IP
-Value: 185.220.100.0/22
+Value: 203.0.113.7
 ```
 
 ### Block Content
 
-Multi-pattern search across URL, headers, and (for plain HTTP) the request body. Patterns are compiled into an Aho-Corasick automaton — any one pattern match blocks, regardless of position.
+Case-insensitive substring search across the URL, the request headers and the first 8192 bytes of body data that arrived with the headers (plain HTTP). The patterns of all Block Content rules are compiled into one Aho-Corasick automaton, and any one pattern match blocks. Each rule holds one pattern.
 
 ```
 Type:  Block Content
-Patterns:
-  - api_key=
-  - password=
-  - authorization: bearer
+Value: api_key=
 ```
+
+Content checks are skipped for local development hosts (`localhost`, `*.local`, and IPv4 literals in 127/8, 10/8 and 192.168/16).
 
 ::: warning Scope
-Block Content runs on the **request** body for plain HTTP, and on **headers + URL** only for HTTPS tunnels (where the body is encrypted). With MITM enabled, it runs on decrypted body too.
+Block rules and content scanning see only what the proxy can read. For plain HTTP that is the request line, headers and the start of the body. For HTTPS they see only the `CONNECT host:port` request, so only the host and the CONNECT headers are checked. With MITM enabled, mitmproxy decrypts the traffic and reports request and response events to Proxymate (used for logging and AI usage accounting). Block rules, content rules and exfiltration scanning do not run on the decrypted requests or responses.
 :::
 
-### Allow (highest priority)
+### Block Regex
 
-An Allow rule bypasses all downstream blocks. Use for explicit whitelists.
+A regular expression (`NSRegularExpression`) matched against the same text as Block Content: URL, headers and the start of the body. The same scope limits apply.
+
+### Mock Domain
+
+Same host matching as Block Domain. A matching request gets a stealth `200 OK` response instead of a 403. See [Mock action](#mock-action).
+
+### Allow Domain and the allowlist
+
+A host is treated as allowed when it matches an **Allow Domain** rule or an entry in the **Allowlist**.
 
 ```
-Type:  Allow
-Value: *.your-employer.com
+Type:  Allow Domain
+Value: your-employer.com
 ```
 
-Allowed hosts skip blacklist + content checks entirely. Useful when a noisy tracker feed has a false positive on a domain you need to reach.
+Domain values match the host itself and its subdomains. In an Allow Domain rule the value is used literally, so `*.your-employer.com` does not match anything: write `your-employer.com`. The Allowlist also accepts exact IPs and CIDR ranges (IPv4 and IPv6); only the Allowlist supports CIDR.
+
+An allowed host skips these checks:
+
+- Mock rules
+- Block Domain, Block IP, Block Content and Block Regex rules
+- Blacklist feeds
+- The DNS-to-IP blacklist check
+
+An allowed host is still subject to:
+
+- Exfiltration scanning
+- C2 detection
+- Beaconing detection
+- The loop breaker
+- AI budget and model policy
+
+This is useful when a noisy feed has a false positive on a domain you need to reach.
 
 ## Evaluation order
 
-For every request:
+For every request that reaches the listener:
 
 ```
-1. URL length check           → 414 if >8KB
-2. Allowlist                  → skip further checks, forward
-3. Mock rules                 → stealth 200 OK, log as "blocked"
-4. Block Domain / Block IP    → 403, log as "blocked"
-5. Block Content (URL+headers) → 403
-6. Blacklist feeds            → 403
-7. DNS-resolved IP blacklist  → 403
-8. Exfiltration scanner       → 403 or tarpit (severity-dependent)
-9. C2 detection               → 403 or log (per-setting)
-10. AI agent policy           → 403 if budget/model blocked
-11. Beaconing detection       → 403 or log (per-setting)
-12. Forward to upstream
+1.  URL length check           -> 414 if longer than 8192 bytes
+2.  Allowed host?              -> Allow Domain rule or Allowlist entry (see above)
+3.  Mock rules                 -> stealth 200, logged as "blocked" (skipped if allowed)
+4.  Block Domain / Block IP    -> 403 (skipped if allowed)
+5.  Block Content / Regex      -> 403 (skipped if allowed)
+6.  Blacklist feeds            -> 403 (skipped if allowed)
+7.  DNS-to-IP blacklist check  -> 403, cached DNS answers only (skipped if allowed)
+8.  Exfiltration scanner       -> tarpit for critical and high severity, 403 for lower
+9.  C2 detection               -> 403 or log only, per setting
+10. Loop breaker               -> 429, only for AI or agent traffic
+11. Beaconing detection        -> 403 or log only, per setting
+12. Privacy header rewriting   -> plain HTTP requests only
+13. MITM hand-off              -> CONNECT requests to hosts that are intercepted
+14. Cache lookup               -> plain HTTP GET
+15. AI budget and model policy -> 403 (not reached for CONNECT requests handed to mitmproxy)
+16. Forward to the upstream
 ```
+
+The exfiltration scanner reads the URL and headers only, not the body.
 
 ## Shadow mode
 
-Toggle per-rule with the `SHADOW` flag. A shadowed rule logs matches as `warn` but **does not** block — the request forwards normally.
+Shadow mode is one global switch (the **Shadow** toggle in the Rules tab), not a per-rule flag. While it is on, a match by a Block Domain, Block IP, Block Content, Block Regex or Mock rule, by a blacklist feed, or by the resolved-IP blacklist check, is logged as a `SHADOW` warning and the request is forwarded. Exfiltration, C2, beaconing, the loop breaker and AI policy keep their normal behaviour.
 
-Perfect for authoring new rules against real traffic: flip on, watch for false positives in logs, refine, flip off `SHADOW` to enforce.
+Use it to try new rules on real traffic: turn it on, watch the logs for false positives, refine the rules, then turn it off to enforce.
 
 ## Mock action
 
-A special block variant: returns a plausible 200 response (HTML, JSON, or pixel GIF depending on the expected content type) instead of 403. Trackers that retry on error don't retry on success — they silently think they worked.
+A Mock Domain rule returns a `200 OK` with `Access-Control-Allow-Origin: *` and a minimal body, instead of a 403. The body depends on the host name:
 
-Defeats scripts that expect a specific shape of response and would otherwise retry aggressively.
+- Host contains `analytics`, `collect` or `pixel`: a 1x1 transparent GIF (`image/gif`).
+- Otherwise, host contains `tag`, `gtm` or `js`: `/* */` as `application/javascript`.
+- Otherwise: `{}` as `application/json`.
 
-## Pool-aware rules
-
-If your upstream is a [multi-member pool](/guide/features.md#routing), you can tag rules with a member selector:
-
-```
-Type:     Block Domain
-Value:    ad-tracker.cloud.example.com
-Upstream: member-us-east-1    # only applies when routed there
-```
-
-Useful for per-region content policies (GDPR, etc.).
+The request is counted and logged as blocked.
 
 ## Importing rule lists
 
-**Rules → Import** accepts three formats:
+**Rules → Import** accepts these formats, or detects one automatically:
 
-- **Hosts files** (`0.0.0.0 tracker.example.com`) — plain, widely available
-- **AdBlock Plus** (`||example.com^`) — stricter filters, widely available
-- **Plain domains** — one per line
+- **Hosts file**: lines such as `0.0.0.0 tracker.example.com` or `127.0.0.1 tracker.example.com`. Each becomes a Block Domain rule.
+- **Adblock Plus**: lines such as `||example.com^`. Each becomes a Block Domain rule.
+- **Plain Domains**: one domain per line, each a Block Domain rule.
+- **Plain IPs**: one IPv4 address per line, each a Block IP rule.
 
-Rule de-duplication is automatic; importing the same list twice is a no-op.
+Entries already present, and repeated lines within the same file, are skipped.
 
-## Performance
+## Implementation notes
 
-- Domain / IP rules: O(1) via hashed Set
-- Content patterns: O(n) per request where n = body size (Aho-Corasick, parallel pattern match)
-- Blacklist lookup: O(1) Set-of-Sets, one lookup per enabled source
-- Pool member selection: O(log n) via sorted index
-
-Measured overhead at 100 K rules across all types: median <0.3 ms per request on an M2 MacBook Air.
+Rules are compiled when they change. Allow, Block Domain, Block IP and Mock values are held in hash sets for the exact-host check, and subdomain matching scans a list of suffixes. Content patterns are compiled into one Aho-Corasick automaton. No latency figures are published for the rule engine. `scripts/benchmark.sh` in the repository measures request overhead through the proxy if you need a number for your own setup.

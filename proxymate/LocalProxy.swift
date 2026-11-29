@@ -27,6 +27,9 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         case stopped
         case allowed(host: String, method: String)
         case blocked(host: String, ruleName: String)
+        /// One per response the proxy blocked (403, tarpit or mock), whatever
+        /// stopped it. Stats count totals from this event only.
+        case denied
         case blacklisted(host: String, sourceName: String, category: String)
         case exfiltration(host: String, patternName: String, severity: String, preview: String)
         case privacyStripped(host: String, actions: [String])
@@ -68,6 +71,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
     private var wafShadowMode = false
     private var beaconingSettings = BeaconingSettings()
     private var c2Settings = C2Settings()
+    private var aiAgentSettings = AIAgentSettings()
     private let ruleEngine = RuleEngine()
     private var upstream: Upstream?
     private var startCompletion: (@Sendable (Result<UInt16, Error>) -> Void)?
@@ -138,10 +142,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
             self.listener?.cancel()
             self.listener = nil
             self.upstream = nil
-            // Drain in-flight sessions: each finish() cancels its connections
-            // and its own 5-minute cleanup timer would otherwise eventually
-            // do this — but without explicit cleanup here, an enable/disable/
-            // re-enable cycle stacks zombies for up to 5 minutes each round.
+            // Drain in-flight sessions: finish() cancels their connections.
             for session in self.activeSessions.values { session.finish() }
             self.activeSessions.removeAll()
             MITMProxySidecar.shared.stop()
@@ -172,12 +173,53 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         queue.async { [weak self] in self?.blacklistSourcesSnapshot = sources }
     }
 
-    func updateMITM(_ settings: MITMSettings) {
-        queue.async { [weak self] in self?.mitmSnapshot = settings }
+    /// Applies new TLS interception settings. When interception is turned
+    /// on or off while the proxy runs, the mitmdump sidecar is started or
+    /// stopped too; it used to start only with the proxy. `completion`
+    /// gets the start error, if any, on the main queue.
+    func updateMITM(_ settings: MITMSettings,
+                    completion: (@MainActor @Sendable (Error?) -> Void)? = nil) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let wasEnabled = self.mitmSnapshot.enabled
+            self.mitmSnapshot = settings
+            guard self.listener != nil, settings.enabled != wasEnabled else { return }
+            if !settings.enabled {
+                MITMProxySidecar.shared.stop()
+                return
+            }
+            guard let up = self.upstream else { return }
+            let onEvent = self.onEvent
+            // Starting waits for the sidecar's port; keep that off the
+            // proxy queue so traffic is not held up meanwhile.
+            DispatchQueue.global(qos: .userInitiated).async {
+                MITMProxySidecar.shared.onEvent = onEvent
+                var failure: Error?
+                do {
+                    let port = try MITMProxySidecar.shared.start(upstreamHost: up.host, upstreamPort: up.port)
+                    onEvent?(.log(.info, "mitmproxy sidecar on port \(port)"))
+                } catch {
+                    failure = error
+                }
+                let result = failure
+                DispatchQueue.main.async { MainActor.assumeIsolated { completion?(result) } }
+            }
+        }
     }
 
     func updateShadowMode(_ enabled: Bool) {
         queue.async { [weak self] in self?.wafShadowMode = enabled }
+    }
+
+    /// C2, beaconing and AI agent settings as the user set them. They were
+    /// never passed in, so the defaults always applied: C2 could not be
+    /// turned off, beaconing Block and agent Block policies did nothing.
+    func updateDetectionSettings(c2: C2Settings, beaconing: BeaconingSettings, aiAgents: AIAgentSettings) {
+        queue.async { [weak self] in
+            self?.c2Settings = c2
+            self?.beaconingSettings = beaconing
+            self?.aiAgentSettings = aiAgents
+        }
     }
 
     private func handleListenerState(_ state: NWListener.State, listener: NWListener) {
@@ -294,9 +336,13 @@ nonisolated final class LocalProxy: @unchecked Sendable {
 
         // Mock check: stealth 200 OK (before block — mock takes priority)
         if !isAllowed && ruleEngine.checkMock(host: host) {
-            onEvent?(.blocked(host: host, ruleName: "Mock: \(host)"))
-            sendMockResponse(client: client, host: host)
-            return
+            if wafShadowMode {
+                onEvent?(.log(.warn, "SHADOW mock: \(host)"))
+            } else {
+                onEvent?(.blocked(host: host, ruleName: "Mock: \(host)"))
+                sendMockResponse(client: client, host: host)
+                return
+            }
         }
 
         // WAF check: RuleEngine fast path (Set for domains/IPs, then content)
@@ -304,7 +350,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         if !isAllowed {
             if let blockReason = ruleEngine.checkBlock(host: host) {
                 if wafShadowMode {
-                    onEvent?(.log(.warn, "SHADOW block: \(host) — \(blockReason)"))
+                    onEvent?(.log(.warn, "SHADOW block: \(host) (\(blockReason))"))
                 } else {
                     onEvent?(.blocked(host: host, ruleName: blockReason))
                     sendBlockedResponse(client: client, ruleName: blockReason)
@@ -314,7 +360,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
             let bodyStr = leftover.isEmpty ? "" : (String(data: leftover.prefix(8192), encoding: .utf8) ?? "")
             if let contentReason = ruleEngine.checkContent(target: target, headers: headerString, body: bodyStr, host: host) {
                 if wafShadowMode {
-                    onEvent?(.log(.warn, "SHADOW content: \(host) — \(contentReason)"))
+                    onEvent?(.log(.warn, "SHADOW content: \(host) (\(contentReason))"))
                 } else {
                     onEvent?(.blocked(host: host, ruleName: contentReason))
                     sendBlockedResponse(client: client, ruleName: contentReason)
@@ -326,7 +372,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         // Blacklist check (skipped if explicitly allowed)
         if !isAllowed, let hit = BlacklistManager.shared.lookup(host: host, enabledSources: blacklistSourcesSnapshot) {
             if wafShadowMode {
-                onEvent?(.log(.warn, "SHADOW blacklist: \(host) — \(hit.sourceName) [\(hit.category.rawValue)]"))
+                onEvent?(.log(.warn, "SHADOW blacklist: \(host) (\(hit.sourceName)) [\(hit.category.rawValue)]"))
             } else {
                 onEvent?(.blacklisted(host: host, sourceName: hit.sourceName, category: hit.category.rawValue))
                 sendBlockedResponse(client: client, ruleName: "\(hit.sourceName) [\(hit.category.rawValue)]")
@@ -341,6 +387,10 @@ nonisolated final class LocalProxy: @unchecked Sendable {
             let resolvedIPs = DNSResolver.shared.lookupCacheOnly(host)
             for ip in resolvedIPs {
                 if let hit = BlacklistManager.shared.lookup(host: ip, enabledSources: blacklistSourcesSnapshot) {
+                    if wafShadowMode {
+                        onEvent?(.log(.warn, "SHADOW blacklist: \(host) resolves to \(ip) (\(hit.sourceName))"))
+                        break
+                    }
                     onEvent?(.blacklisted(host: host, sourceName: "\(hit.sourceName) (resolved IP \(ip))",
                                           category: hit.category.rawValue))
                     sendBlockedResponse(client: client, ruleName: "DNS→IP: \(hit.sourceName) [\(ip)]")
@@ -375,8 +425,21 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         // AI Agent enforcement (Claude Code, Cursor, MCP, etc.)
         var detectedMCPMethod: String?
         if let agentDetection = AIAgentEnforcer.detectAgent(headers: headerString, host: host) {
-            onEvent?(.agentDetected(host: host, agent: agentDetection.agentName,
-                                     indicator: agentDetection.indicator))
+            let agentAction = aiAgentSettings.enabled
+                ? AIAgentEnforcer.getAction(agentId: agentDetection.agentId, settings: aiAgentSettings)
+                : .audit
+            // Allow: let the agent through without an audit entry.
+            // Audit Only: log it. Block: log it and refuse.
+            if agentAction != .allow {
+                onEvent?(.agentDetected(host: host, agent: agentDetection.agentName,
+                                         indicator: agentDetection.indicator))
+            }
+            if agentAction == .block {
+                let reason = "AI agent policy: \(agentDetection.agentName)"
+                onEvent?(.blocked(host: host, ruleName: reason))
+                sendBlockedResponse(client: client, ruleName: reason)
+                return
+            }
             // MCP detection on request body
             if !leftover.isEmpty, let mcp = AIAgentEnforcer.detectMCP(body: leftover, host: host) {
                 onEvent?(.mcpDetected(host: host, method: mcp.method))
@@ -392,8 +455,17 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         ) {
             switch loop.severity {
             case .warn:
-                // Log first warning only, suppress repeats (count changes each time)
-                if loop.count == AgentLoopBreaker.shared.settings.rapidFireThreshold {
+                // Log the first warning of each kind, suppress repeats
+                // (count changes each time).
+                let lb = AgentLoopBreaker.shared.settings
+                let warnAt: Int
+                switch loop.kind {
+                case .identicalLoop: warnAt = lb.identicalThreshold
+                case .rapidFire: warnAt = lb.rapidFireThreshold
+                case .mcpLoop: warnAt = lb.mcpRepeatThreshold
+                case .costRunaway: warnAt = loop.count
+                }
+                if loop.count == warnAt {
                     onEvent?(.log(.warn, "LOOP WARNING [\(loop.kind.rawValue)] \(host): \(loop.detail)"))
                 }
             case .block:
@@ -408,8 +480,10 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         // Beaconing detection
         let path = target.components(separatedBy: "?").first ?? target
         if let beacon = BeaconingDetector.shared.record(host: host, path: path) {
-            onEvent?(.beaconing(host: host, path: beacon.path,
-                                intervalSec: beacon.intervalSeconds, count: beacon.consecutiveCount))
+            if beacon.firstAlert {
+                onEvent?(.beaconing(host: host, path: beacon.path,
+                                    intervalSec: beacon.intervalSeconds, count: beacon.consecutiveCount))
+            }
             if beaconingSettings.action == .block {
                 sendBlockedResponse(client: client, ruleName: "Beaconing: \(host)\(path) every \(Int(beacon.intervalSeconds))s")
                 return
@@ -467,7 +541,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
             sessionCounter += 1
             let sessionID = sessionCounter
             let session = ProxySession(client: client, sessionID: sessionID, onEvent: onEvent)
-            activeSessions[sessionID] = session
+            register(session, id: sessionID)
             // Forward the raw CONNECT to mitmproxy (it acts as upstream proxy)
             session.connectAndForward(
                 headerData: headerData,
@@ -476,9 +550,6 @@ nonisolated final class LocalProxy: @unchecked Sendable {
                 upstreamPort: mitmPort,
                 framing: framing
             )
-            queue.asyncAfter(deadline: .now() + 300) { [weak self] in
-                if let s = self?.activeSessions.removeValue(forKey: sessionID) { s.finish() }
-            }
             return
         }
 
@@ -745,8 +816,8 @@ nonisolated final class LocalProxy: @unchecked Sendable {
                     .trimmingCharacters(in: .whitespaces)
                 let cookies = rawValue.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
                 let filtered = cookies.filter { cookie in
-                    let name = String(cookie.prefix(while: { $0 != "=" })).lowercased()
-                    return !PrivacySettings.trackingCookiePrefixes.contains(where: { name.hasPrefix($0) })
+                    let name = String(cookie.prefix(while: { $0 != "=" }))
+                    return !PrivacySettings.isTrackingCookie(name)
                 }
                 if filtered.count < cookies.count {
                     actions.append("Cookie(\(cookies.count - filtered.count))")
@@ -811,7 +882,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         sessionCounter += 1
         let sessionID = sessionCounter
         let session = ProxySession(client: client, sessionID: sessionID, onEvent: onEvent)
-        activeSessions[sessionID] = session
+        register(session, id: sessionID, memberId: memberId)
 
         session.connectAndForward(
             headerData: headerData,
@@ -826,14 +897,6 @@ nonisolated final class LocalProxy: @unchecked Sendable {
                 ProxySession.AIContext(provider: $0.provider)
             }
         )
-
-        // Cleanup session after 5 minutes max (prevents zombie sessions)
-        queue.asyncAfter(deadline: .now() + 300) { [weak self] in
-            if let s = self?.activeSessions.removeValue(forKey: sessionID) {
-                s.finish()
-                if let mid = memberId { PoolRouter.shared.connectionEnded(memberId: mid) }
-            }
-        }
     }
 
     /// CONNECT tunnel — forward raw bytes between client and upstream
@@ -842,16 +905,28 @@ nonisolated final class LocalProxy: @unchecked Sendable {
         sessionCounter += 1
         let sessionID = sessionCounter
         let session = ProxySession(client: client, sessionID: sessionID, onEvent: onEvent)
-        activeSessions[sessionID] = session
+        register(session, id: sessionID)
 
         session.tunnel(upstreamHost: upstreamHost, upstreamPort: upstreamPort)
+    }
 
-        queue.asyncAfter(deadline: .now() + 300) { [weak self] in
-            if let s = self?.activeSessions.removeValue(forKey: sessionID) {
-                s.finish()
+    /// Tracks a session until it finishes. Sessions used to be dropped only
+    /// by a fixed 300 s timer, which kept every finished one in memory for
+    /// five minutes, inflated the pool's connection counts, and cut long
+    /// streams; a session now ends on close or after ProxySession.idleTimeout
+    /// of inactivity, and is dropped then.
+    private func register(_ session: ProxySession, id: Int, memberId: UUID? = nil) {
+        activeSessions[id] = session
+        session.onFinish = { [weak self] in
+            self?.queue.async {
+                guard let self, self.activeSessions.removeValue(forKey: id) != nil else { return }
+                if let mid = memberId { PoolRouter.shared.connectionEnded(memberId: mid) }
             }
         }
     }
+
+    /// Sessions currently tracked (tests and diagnostics).
+    var activeSessionCount: Int { queue.sync { activeSessions.count } }
 
     /// Parses a buffered HTTP response into status line, headers, and body,
     /// then stores it in the cache.
@@ -888,6 +963,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
     }
 
     private func sendBlockedResponse(client: NWConnection, ruleName: String) {
+        onEvent?(.denied)
         let body = "Blocked by Proxymate: \(ruleName)\n"
         let headers = "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
         var data = Data(headers.utf8)
@@ -900,6 +976,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
     /// Tarpit: hold the connection open indefinitely instead of returning 403.
     /// Malicious apps won't detect they've been blocked — they'll just hang.
     private func sendTarpitResponse(client: NWConnection) {
+        onEvent?(.denied)
         let partial = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
         client.send(content: partial, completion: .contentProcessed { [weak self] _ in
             self?.tarpitDrip(client: client)
@@ -920,6 +997,7 @@ nonisolated final class LocalProxy: @unchecked Sendable {
 
     /// Stealth mock: return fake 200 OK so the tracker thinks it succeeded.
     private func sendMockResponse(client: NWConnection, host: String) {
+        onEvent?(.denied)
         // Return realistic responses based on common tracker patterns
         let contentType: String
         let body: Data

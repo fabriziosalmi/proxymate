@@ -102,3 +102,50 @@ final class AITests: XCTestCase {
         XCTAssertTrue(s.modelBlocklist.isEmpty)
     }
 }
+
+/// Spend seen through TLS interception must count against the budgets,
+/// survive a relaunch, and survive "Reset Stats".
+final class AISpendTests: XCTestCase {
+
+    private func freshDefaults() -> UserDefaults {
+        let name = "proxymate.tests.aispend.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    private func settings(daily: Double) -> AISettings {
+        var s = AISettings(); s.dailyBudgetUSD = daily; return s
+    }
+
+    func testInterceptedUsageCountsAgainstTheDailyBudget() {
+        let t = AITracker(defaults: freshDefaults())
+        t.configure(providers: AIProvider.builtIn, settings: settings(daily: 1.0))
+        XCTAssertFalse(t.isBlocked(providerId: "openai").blocked)
+        let cost = t.recordUsage(providerName: "OpenAI", model: "unknown-model",
+                                 promptTokens: 10, completionTokens: 10, fallbackCost: 1.5)
+        XCTAssertEqual(cost, 1.5, "no pricing for the model: the reported cost is used")
+        XCTAssertTrue(t.isBlocked(providerId: "openai").blocked)
+        XCTAssertEqual(t.getTotalSpend().daily, 1.5)
+    }
+
+    func testSpendSurvivesARelaunch() {
+        let d = freshDefaults()
+        let first = AITracker(defaults: d)
+        _ = first.recordUsage(providerName: "Anthropic", model: "x", promptTokens: 1,
+                              completionTokens: 1, fallbackCost: 0.75)
+        let relaunched = AITracker(defaults: d)
+        XCTAssertEqual(relaunched.getTotalSpend().daily, 0.75)
+        XCTAssertEqual(relaunched.getTotalSpend().monthly, 0.75)
+    }
+
+    func testResetStatsKeepsTheBudgetSpend() {
+        let t = AITracker(defaults: freshDefaults())
+        t.configure(providers: AIProvider.builtIn, settings: settings(daily: 1.0))
+        _ = t.recordUsage(providerName: "OpenAI", model: "x", promptTokens: 1,
+                          completionTokens: 1, fallbackCost: 2.0)
+        t.resetStats()
+        XCTAssertTrue(t.getStats().isEmpty)
+        XCTAssertTrue(t.isBlocked(providerId: "openai").blocked, "Reset Stats must not lift a budget block")
+    }
+}

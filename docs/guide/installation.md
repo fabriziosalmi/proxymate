@@ -15,7 +15,7 @@ brew tap fabriziosalmi/proxymate
 brew install --cask proxymate
 ```
 
-That's it — `proxymate.app` appears in `/Applications` and is available from the menu bar on next launch. `brew upgrade --cask proxymate` handles updates.
+That's it. `proxymate.app` appears in `/Applications` and is available from the menu bar on next launch. `brew upgrade --cask proxymate` handles updates.
 
 ## DMG
 
@@ -61,7 +61,7 @@ You can revoke at any time from **System Settings → Privacy & Security → Dev
 
 ## Uninstall
 
-Via Homebrew (recommended — cleans user data via the `zap` stanza):
+Via Homebrew (recommended, cleans user data via the `zap` stanza):
 
 ```bash
 brew uninstall --cask --zap proxymate

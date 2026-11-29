@@ -38,11 +38,10 @@ struct AboutView: View {
             // Live stats
             VStack(spacing: 6) {
                 statRow("Uptime", value: uptimeString)
-                statRow("Requests", value: "\(state.stats.requestsAllowed + state.stats.requestsBlocked)")
-                statRow("Blocked", value: "\(state.stats.requestsBlocked + state.stats.blacklistBlocked)")
+                statRow("Requests", value: "\(state.stats.totalRequests)")
+                statRow("Blocked", value: "\(state.stats.requestsDenied)")
                 statRow("Rules", value: "\(state.rules.count)")
                 statRow("Blacklists", value: "\(state.blacklistSources.filter(\.enabled).count)")
-                statRow("Tests", value: "176 passed")
             }
 
             Divider()
@@ -62,7 +61,7 @@ struct AboutView: View {
             // Credits
             Text("Made with care by Fabrizio Salmi")
                 .font(.caption2).foregroundStyle(.tertiary)
-            Text("Zero telemetry. Zero cloud. Zero login. Free forever.")
+            Text("No telemetry. No account. Free forever. Proxymate contacts other servers only for features you turn on: list downloads, DNS-over-HTTPS and iCloud sync.")
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(16)

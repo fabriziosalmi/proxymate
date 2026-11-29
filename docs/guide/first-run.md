@@ -1,51 +1,55 @@
 # First run
 
-Proxymate ships with a 5-step onboarding wizard. Takes about 30 seconds.
+Proxymate shows an onboarding wizard on first launch. It has six steps. Closing it early (**Skip for now**, ESC, clicking outside the sheet) applies nothing, and the wizard appears again on the next launch. Only **Finish** or **Finish & Enable** on the last step saves your choices.
 
 ## 1. Choose a profile
 
-Five curated starting points, each a pre-built bundle of rules, privacy settings, and AI policy:
+Five profiles. Each one selects which built-in blacklist feeds are added, plus a few extras. The privacy level and DNS-over-HTTPS come from the later steps; the AI step only describes what is detected, since AI detection is always on.
 
-- **Developer** — minimal WAF, AI agents allowed, privacy headers normalized
-- **Privacy** — aggressive tracker blocking, cookie filtering, DNT + GPC injected
-- **Security** — paranoid WAF, C2/beaconing enabled, cert-pinned apps auto-excluded
-- **Casual** — Steven Black ad/tracker list + HTTPS-everywhere nudge
-- **Custom** — opt-in to every rule pack manually
+- **Privacy** (default): Ads, Telemetry, CryptoMiner, Malware and Phishing feeds
+- **Developer**: Malware and CryptoMiner feeds, and the HTTP cache is turned on
+- **Enterprise**: Malware, Phishing, Ads, CryptoMiner and TorExits feeds, and allowlist entries for `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`
+- **Family Safety**: Malware, Phishing, Ads, CryptoMiner, Telemetry and Adult feeds
+- **Minimal**: no feeds, no privacy rewriting and no example rules; you configure everything yourself
 
-You can switch profiles anytime; rules are additive layers, not exclusive modes.
+Finishing the wizard also loads the example rules.
 
-## 2. Install the root CA
+## 2. Upstream proxy
 
-Required for MITM. Skip if you only need plain proxying + WAF on HTTP.
+Turn on **I have an upstream proxy** to enter its host and port. Without it, Proxymate keeps its default proxy list, where the entries are `Local Squid` (`127.0.0.1:3128`) and `Local mitmproxy` (`127.0.0.1:8080`). See the [walkthrough](/guide/walkthrough.md) for the details.
 
-- Proxymate generates a local Root CA (`Proxymate Root CA`) stored encrypted on disk
-- Clicks "Install" → enter admin password once → adds the CA to the system keychain with `trustRoot`
-- The CA is local to this Mac; it cannot be used by anyone without your user passphrase
+## 3. Privacy level
 
-See the [security model](/guide/security.md#ca-lifecycle) for details on what this actually does and does not mean.
+A slider with three positions (Minimal, Moderate, Maximum) and a **DNS-over-HTTPS** toggle (Cloudflare when on).
 
-## 3. Pick an upstream
+- Minimal: `DNT: 1` and `Sec-GPC: 1`
+- Moderate: the above, plus tracking cookie filtering
+- Maximum: the above, plus User-Agent replacement, Referer reduced to the origin, and ETag stripping
 
-What sits between Proxymate and the wider internet.
+These options rewrite plain HTTP requests only. HTTPS tunnels are not rewritten.
 
-- **Direct** — Proxymate forwards to the destination itself. Simplest.
-- **Local Squid** — bundled caching HTTP proxy on `127.0.0.1:3128`. Good if you want disk caching without an external service.
-- **Local mitmproxy** — bundled sidecar on `127.0.0.1:8080`. Required for full MITM with script automation.
-- **Custom** — any upstream host:port. Works with corporate proxies, Tailscale, Cloudflare Zero Trust, your home VPN.
+## 4. AI observability
 
-## 4. Flip the toggle
+One toggle for AI usage tracking: provider detection, token counting and cost estimation, coding agent detection, MCP traffic monitoring and the loop breaker.
 
-Menu bar → Proxymate → **Enable**. System proxy is configured (admin prompt), listener starts, traffic begins flowing through.
+## 5. TLS interception
 
-From this point on, every HTTP, HTTPS, and SOCKS request from any app on your Mac passes through Proxymate first.
+Optional. Generates a local root CA (`Proxymate Root CA`) and asks macOS to trust it for your user. macOS shows its own dialog (password or Touch ID) and adds the CA to your login keychain. The CA is needed only for MITM.
 
-## 5. Watch the logs
+See the [security model](/guide/security.md#ca-lifecycle) for what this does and does not mean.
 
-The **Logs** tab shows live traffic with:
+## 6. Summary
 
-- **Green** — allowed
-- **Red** — blocked (WAF / blacklist / content match)
-- **Yellow** — shadowed (would have been blocked, allowed for audit)
-- **Blue** — AI / agent-detected
+A summary of your choices and the toggle **Enable the proxy now**. With it on, the button reads **Finish & Enable**: Proxymate configures the system proxy (admin prompt) and starts the listener. With it off, the button reads **Finish** and the proxy stays off until you turn it on from the menu bar.
 
-Click any row to see full headers, matched rule, response status.
+Once enabled, HTTP and HTTPS requests from apps that follow the macOS system proxy settings pass through Proxymate first. The SOCKS5 listener is separate and optional: point an app at it explicitly.
+
+## Watch the logs
+
+The **Logs** tab lists events with a color for each level:
+
+- **Blue**: information, such as AI provider or agent detection
+- **Orange**: warnings, such as blocked requests, blacklist hits and beaconing
+- **Red**: errors, such as exfiltration and C2 matches
+
+When [shadow mode](/reference/rules.md#shadow-mode) is on, a request that a block rule or blacklist would have stopped is logged as an orange `SHADOW` warning and forwarded. Allowed requests are not logged one by one; they are counted in the Stats tab.

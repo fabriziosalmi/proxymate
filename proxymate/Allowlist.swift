@@ -3,8 +3,8 @@
 //  proxymate
 //
 //  IP/domain allowlist with CIDR range support, optional port and protocol
-//  scoping. Allow entries have the highest priority — they override all
-//  block rules, blacklists, and exfiltration scans.
+//  scoping. An allow entry skips block rules and blacklists for that host;
+//  the exfiltration scanner and C2 detection still run.
 //
 
 import Foundation

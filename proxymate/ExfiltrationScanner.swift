@@ -6,8 +6,8 @@
 //  credential/secret exfiltration patterns. Regex patterns are compiled
 //  once when packs are loaded, not per-request.
 //
-//  Performance budget: 50µs per pattern max. If a pattern exceeds this
-//  limit N times, it's disabled for the remainder of the session.
+//  Every enabled pattern runs on every request; the scanned text is capped
+//  at maxScanLength.
 //
 
 import Foundation
@@ -25,13 +25,13 @@ nonisolated final class ExfiltrationScanner: @unchecked Sendable {
         let packId: String
         let severity: ExfiltrationPattern.Severity
         let regex: NSRegularExpression
-        var failureCount: Int = 0
-        var disabled: Bool = false
     }
 
     private var compiled: [CompiledPattern] = []
     private let compiledLock = NSLock()
-    private let maxFailures = 5
+    /// Longest haystack scanned, in UTF-16 units. Request heads are already
+    /// bounded when they are read; this keeps the scan bounded regardless.
+    static let maxScanLength = 65_536
 
     struct ScanResult: Sendable {
         let patternName: String
@@ -77,30 +77,16 @@ nonisolated final class ExfiltrationScanner: @unchecked Sendable {
         compiledLock.unlock()
         guard !patterns.isEmpty else { return nil }
 
-        // Combine target URL + headers into one string to scan
+        // Combine target URL + headers into one string to scan. Every pattern
+        // runs on every request: patterns used to be switched off for the
+        // session after five scans slower than 50 microseconds, which
+        // ordinary 4 KB browser headers reach, so secrets stopped being
+        // detected during normal browsing.
         let haystack = target + "\n" + headers
-        let nsRange = NSRange(haystack.startIndex..<haystack.endIndex, in: haystack)
+        let nsRange = NSRange(location: 0, length: min((haystack as NSString).length, Self.maxScanLength))
 
         for i in patterns.indices {
-            if patterns[i].disabled { continue }
-
-            let start = DispatchTime.now()
             let match = patterns[i].regex.firstMatch(in: haystack, range: nsRange)
-            let elapsed = DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds
-
-            // Budget check: 50µs = 50_000ns
-            if elapsed > 50_000 {
-                let patternName = patterns[i].name
-                queue.async { [weak self] in
-                    guard let self,
-                          let idx = self.compiled.firstIndex(where: { $0.name == patternName }) else { return }
-                    self.compiled[idx].failureCount += 1
-                    if self.compiled[idx].failureCount >= self.maxFailures {
-                        self.compiled[idx].disabled = true
-                    }
-                }
-            }
-
             if let match {
                 let matchRange = Range(match.range, in: haystack) ?? haystack.startIndex..<haystack.startIndex
                 let preview = Self.redactedPreview(haystack: haystack, range: matchRange)

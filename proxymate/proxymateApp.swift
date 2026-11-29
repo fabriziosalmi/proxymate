@@ -10,6 +10,7 @@
 import SwiftUI
 import AppKit
 import Network
+import Combine
 
 @main
 struct proxymateApp: App {
@@ -29,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var activity: NSObjectProtocol?
     private var pathMonitor: NWPathMonitor?
     private var sigtermSource: DispatchSourceSignal?
+    private var statusObserver: AnyCancellable?
 
     /// XCTest launches the app as its test host; one host must not quit the
     /// user's running Proxymate or a parallel test host.
@@ -96,6 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
         }
 
+        // The menu bar icon shows whether the proxy is on: dimmed when off,
+        // with the state in its tooltip.
+        statusObserver = state.$isEnabled
+            .receive(on: RunLoop.main)
+            .sink { [weak self] on in
+                guard let button = self?.statusItem.button else { return }
+                button.appearsDisabled = !on
+                button.toolTip = on ? "Proxymate: active" : "Proxymate: off"
+                button.setAccessibilityValue(on ? "Active" : "Off")
+            }
+
         // #23 — Prevent App Nap: we manage the network, must never be throttled
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .latencyCritical],
@@ -136,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let otherUser = otherLocks.first?.replacingOccurrences(of: "proxymate-", with: "")
                 .replacingOccurrences(of: ".lock", with: "") ?? "unknown"
             Task { @MainActor in
-                state.log(.warn, "Another Proxymate instance may be running (user: \(otherUser)) — proxy port conflicts possible")
+                state.log(.warn, "Another Proxymate instance may be running (user: \(otherUser)). Proxy ports may conflict.")
             }
         }
         FileManager.default.createFile(atPath: lockFile, contents: Data("\(ProcessInfo.processInfo.processIdentifier)".utf8))
@@ -154,10 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard state.isEnabled else { return }
         Task { @MainActor in
             if let proxy = state.proxies.first(where: { $0.id == state.selectedProxyID }) {
-                if state.mitmSettings.enabled {
+                if state.mitmSettings.enabled, let upstreamPort = UInt16(exactly: proxy.port) {
                     _ = try? MITMProxySidecar.shared.start(
                         upstreamHost: proxy.host,
-                        upstreamPort: UInt16(proxy.port)
+                        upstreamPort: upstreamPort
                     )
                 }
                 // Re-apply system proxy → loopback listener, NOT the user

@@ -500,7 +500,12 @@ nonisolated final class MITMProxySidecar: @unchecked Sendable {
                 let model = usage["model"] as? String ?? "unknown"
                 let prompt = usage["prompt_tokens"] as? Int ?? 0
                 let completion = usage["completion_tokens"] as? Int ?? 0
-                let cost = Double(prompt + completion) * 0.000003
+                // Recorded in the tracker so the daily and monthly budgets
+                // see spend read through TLS interception; the pricing
+                // table wins over this flat per-token estimate.
+                let cost = AITracker.shared.recordUsage(
+                    providerName: provider, model: model, promptTokens: prompt,
+                    completionTokens: completion, fallbackCost: Double(prompt + completion) * 0.000003)
                 onEvent?(.aiUsage(provider: provider, model: model,
                                    promptTokens: prompt, completionTokens: completion,
                                    cost: cost))
@@ -535,7 +540,7 @@ nonisolated final class MITMProxySidecar: @unchecked Sendable {
             switch self {
             case .notInstalled: return "mitmdump not found. Install: brew install mitmproxy"
             case .launchFailed(let m): return "mitmproxy launch failed: \(m)"
-            case .integrityFailed: return "mitmdump binary hash changed — possible tampering"
+            case .integrityFailed: return "mitmdump binary hash changed: possible tampering"
             }
         }
     }

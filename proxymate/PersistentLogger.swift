@@ -81,7 +81,13 @@ nonisolated final class PersistentLogger: @unchecked Sendable {
             }
         }
         buffer.removeAll(keepingCapacity: true)
-        fileHandle?.write(batchData)
+        // write(contentsOf:) throws on a full disk or closed file; the
+        // older write(_:) raised an Objective-C exception and crashed.
+        do {
+            try fileHandle?.write(contentsOf: batchData)
+        } catch {
+            return
+        }
         currentFileSize += batchData.count
         if currentFileSize >= maxFileSize { rotate() }
     }
@@ -142,8 +148,7 @@ nonisolated final class PersistentLogger: @unchecked Sendable {
             FileManager.default.createFile(atPath: path.path, contents: nil)
         }
         fileHandle = try? FileHandle(forWritingTo: path)
-        fileHandle?.seekToEndOfFile()
-        currentFileSize = Int(fileHandle?.offsetInFile ?? 0)
+        currentFileSize = Int((try? fileHandle?.seekToEnd()) ?? 0)
     }
 
     private func rotate() {

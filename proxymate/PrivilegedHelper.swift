@@ -76,30 +76,22 @@ nonisolated final class PrivilegedHelper: @unchecked Sendable {
     ///
     /// Presents the native macOS admin password/TouchID dialog on first call;
     /// subsequent calls within the OS auth window (~5min) run without UI.
+    /// osascript arguments that run `script` with bash, as root when
+    /// `privileged`. The script travels as an argument and AppleScript's
+    /// `quoted form of` quotes it, so nothing is written to disk: the old
+    /// temp file stayed user-writable while the password prompt was open,
+    /// and anything that replaced it ran as root.
+    static func osascriptArguments(for script: String, privileged: Bool) -> [String] {
+        let body = "set -o pipefail\n" + script + "\n"
+        let run = "do shell script \"/bin/bash -c \" & quoted form of (item 1 of argv)"
+            + (privileged ? " with administrator privileges" : "")
+        return ["-e", "on run argv", "-e", run, "-e", "end run", body]
+    }
+
     func runAsRoot(_ script: String) throws {
-        // Materialize the script to a temp file. Embedding large, quote-heavy
-        // scripts directly inside AppleScript string literals is fragile
-        // (escaping rules differ); a temp file sidesteps the issue entirely.
-        let tmpDir = FileManager.default.temporaryDirectory
-        let tmpURL = tmpDir.appendingPathComponent("proxymate-priv-\(UUID().uuidString).sh")
-        let body = "#!/bin/bash\nset -o pipefail\n" + script + "\n"
-
-        try body.write(to: tmpURL, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: tmpURL) }
-        try FileManager.default.setAttributes(
-            [.posixPermissions: NSNumber(value: 0o700)],
-            ofItemAtPath: tmpURL.path
-        )
-
-        // AppleScript invocation: quote the path defensively. The path comes
-        // from FileManager + UUID so it has no spaces or quotes, but escape
-        // anyway to keep this robust if that ever changes.
-        let quotedPath = Self.escapeForAppleScriptDouble(tmpURL.path)
-        let applescript = "do shell script \"/bin/bash \\\"\(quotedPath)\\\"\" with administrator privileges"
-
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", applescript]
+        proc.arguments = Self.osascriptArguments(for: script, privileged: true)
 
         let outPipe = Pipe()
         let errPipe = Pipe()
@@ -161,20 +153,4 @@ nonisolated final class PrivilegedHelper: @unchecked Sendable {
         return hasAuthorizedOnce
     }
 
-    // Escape a string for embedding inside an AppleScript double-quoted
-    // literal. Backslashes first (so the per-quote/per-newline escapes
-    // we emit are not themselves doubled), then quotes, then literal
-    // newlines / carriage returns. macOS file paths can theoretically
-    // contain LF/CR — without escaping, an embedded newline terminates
-    // the string literal and lets the rest of the path be interpreted
-    // as additional AppleScript. Defense-in-depth: this caller passes
-    // a tempdir path the helper itself created, so an exploit requires
-    // the user's home or TMPDIR to contain a newline — extremely rare,
-    // but cheap to close.
-    private static func escapeForAppleScriptDouble(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\", with: "\\\\")
-         .replacingOccurrences(of: "\"", with: "\\\"")
-         .replacingOccurrences(of: "\n", with: "\\n")
-         .replacingOccurrences(of: "\r", with: "\\r")
-    }
 }

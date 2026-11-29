@@ -25,6 +25,36 @@ nonisolated final class AITracker: @unchecked Sendable {
         return cal.component(.year, from: now) * 100 + cal.component(.month, from: now)
     }()
 
+    // The budgets compare against this spend, so it is saved with its day
+    // and month and survives a relaunch; otherwise every restart lifted
+    // the daily and monthly caps.
+    private let defaults: UserDefaults
+    static let spendKey = "proxymate.ai.spend.v1"
+
+    private struct SavedSpend: Codable {
+        var daily: Double
+        var dayStart: Date
+        var monthly: Double
+        var yearMonth: Int
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.spendKey),
+           let saved = try? JSONDecoder().decode(SavedSpend.self, from: data) {
+            dailySpend = saved.daily
+            dailyResetDate = saved.dayStart
+            monthlySpend = saved.monthly
+            monthlyResetYearMonth = saved.yearMonth
+        }
+    }
+
+    private func saveSpend() {
+        let saved = SavedSpend(daily: dailySpend, dayStart: dailyResetDate,
+                               monthly: monthlySpend, yearMonth: monthlyResetYearMonth)
+        if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: Self.spendKey) }
+    }
+
     // MARK: - Configuration
 
     func configure(providers: [AIProvider], settings: AISettings) {
@@ -177,11 +207,31 @@ nonisolated final class AITracker: @unchecked Sendable {
         }
     }
 
+    /// Clears the per-provider usage figures. The daily and monthly spend
+    /// the budgets compare against is kept: resetting it lifted a budget
+    /// block.
     func resetStats() {
-        queue.async { [weak self] in
-            self?.stats.removeAll()
-            self?.dailySpend = 0
-            self?.monthlySpend = 0
+        queue.sync { stats.removeAll() }
+    }
+
+    /// Records usage reported by TLS interception, where the response is
+    /// read by the sidecar instead of the proxy. The cost comes from the
+    /// pricing table when the model is known, otherwise `fallbackCost`.
+    /// Returns the cost recorded.
+    @discardableResult
+    func recordUsage(providerName: String, model: String, promptTokens: Int,
+                     completionTokens: Int, fallbackCost: Double) -> Double {
+        queue.sync {
+            let provider = providers.first {
+                $0.id.caseInsensitiveCompare(providerName) == .orderedSame
+                    || $0.name.caseInsensitiveCompare(providerName) == .orderedSame
+            }
+            let providerId = provider?.id ?? providerName.lowercased()
+            let priced = AIModelPricing.find(model: model, provider: providerId)?
+                .cost(promptTokens: promptTokens, completionTokens: completionTokens)
+            let cost = priced ?? fallbackCost
+            record(providerId: providerId, prompt: promptTokens, completion: completionTokens, cost: cost)
+            return cost
         }
     }
 
@@ -200,6 +250,7 @@ nonisolated final class AITracker: @unchecked Sendable {
         resetMonthlyIfNeeded()
         dailySpend += cost
         monthlySpend += cost
+        saveSpend()
     }
 
     private func resetDailyIfNeeded() {

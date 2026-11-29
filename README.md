@@ -39,25 +39,25 @@ shasum -a 256 ~/Downloads/Proxymate-*.dmg
 # compare against the SHA-256 printed in the release notes
 ```
 
-The DMG is notarized and stapled — no "Cannot verify developer" dialog. Requires macOS 26 (Tahoe) or newer, Apple Silicon.
+The DMG is notarized and stapled: no "Cannot verify developer" dialog. Requires macOS 26 (Tahoe) or newer, Apple Silicon.
 
 ## What it does
 
-**Traffic routing** — local HTTP/HTTPS forward proxy on a loopback-bound port, SOCKS5 listener, transparent CONNECT tunnels with optional MITM interception.
+**Traffic routing**: local HTTP/HTTPS forward proxy on a loopback-bound port, SOCKS5 listener, transparent CONNECT tunnels with optional MITM interception.
 
 **Filtering**: Block Domain / Block IP (CIDR) / Block Content (Aho-Corasick) rules. Ships with 18 curated blacklist feeds (ads, malware, phishing, crypto miners, telemetry, adult content, TOR exits). Shadow-mode evaluation for rule authoring without breaking traffic.
 
-**Privacy rewriting** — strip `User-Agent`, `Referer`, `ETag`, tracking cookies; inject `DNT: 1` / `Sec-GPC: 1`. Per-host policy.
+**Privacy rewriting**: strip `User-Agent`, `Referer`, `ETag`, tracking cookies; inject `DNT: 1` / `Sec-GPC: 1`. Applies to plain HTTP requests; HTTPS requests are sent unchanged.
 
-**TLS interception** — per-installation Root CA stored AES-256 encrypted with a Keychain-bound passphrase; leaf certs forged on demand through a bundled `mitmproxy` sidecar. Auto-excludes pinned apps (Signal, WhatsApp, banking, Apple services).
+**TLS interception**: per-installation Root CA stored AES-256 encrypted with a Keychain-bound passphrase; leaf certs forged on demand through a bundled `mitmproxy` sidecar. Decrypted traffic is observed (AI token counts and costs), not filtered: rules, blacklists and exfiltration scanning do not apply to it yet. A default exclude list covers common pinned hosts (Signal, WhatsApp, banking, Apple services).
 
-**AI agent controls** — detects Claude Code, Cursor, Codex, Aider, MCP clients. Tracks tokens for 11 providers, estimates cost, enforces per-model allowlists, breaks runaway loops.
+**AI agent controls**: detects Claude Code, Cursor, Codex, Aider, MCP clients. Tracks tokens for 11 providers, estimates cost, enforces per-model allowlists, breaks runaway loops.
 
-**Threat detection** — beaconing heuristic, C2 framework fingerprints (Cobalt Strike, Sliver, Mythic, Havoc, Empire, Metasploit), credential-exfiltration scanner with 7 pattern packs.
+**Threat detection**: beaconing heuristic, C2 framework fingerprints (Cobalt Strike, Sliver, Mythic, Havoc, Empire, Metasploit), credential-exfiltration scanner with 7 pattern packs.
 
-**Routing** — multi-upstream pools with 6 load-balancing strategies, per-pool health checks, circuit breaker on member failure.
+**Routing**: upstream pools with per-host routing overrides. The router supports 6 load-balancing strategies, health checks and a circuit breaker; the app creates one-member pools in this release.
 
-**Everything else** — PAC server with smart bypass, DoH resolver, L1 RAM + L2 SQLite cache, Prometheus metrics endpoint, webhook events, iCloud sync for rule sets, persistent JSONL logs with rotation.
+**Everything else**: PAC server with smart bypass, DoH resolver, L1 RAM + L2 SQLite cache, Prometheus metrics endpoint, webhook events, iCloud sync for rule sets, persistent JSONL logs with rotation.
 
 See the [features overview](https://fabriziosalmi.github.io/proxymate/guide/features) for a deeper tour.
 
@@ -149,7 +149,7 @@ Found something sensitive? Report privately via GitHub Security Advisories or by
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
 
 ---
 

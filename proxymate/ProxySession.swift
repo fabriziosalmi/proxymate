@@ -18,6 +18,14 @@ nonisolated final class ProxySession: @unchecked Sendable {
     private let client: NWConnection
     private var upstream: NWConnection?
     private let queue: DispatchQueue
+
+    /// A session with no bytes in either direction for this long is closed.
+    /// Active streams (SSE, downloads, tunnels) are not cut.
+    nonisolated(unsafe) static var idleTimeout: TimeInterval = 300
+    /// Called once when the session ends, so its owner can drop it.
+    var onFinish: (@Sendable () -> Void)?
+    private var lastActivity = Date()      // session queue
+    private var idleTimer: DispatchSourceTimer?
     private let onEvent: (@Sendable (LocalProxy.Event) -> Void)?
     private var isDone = false
 
@@ -133,6 +141,19 @@ nonisolated final class ProxySession: @unchecked Sendable {
         self.client = client
         self.onEvent = onEvent
         self.queue = DispatchQueue(label: "proxymate.session.\(sessionID)", qos: .userInitiated)
+        queue.async { [weak self] in self?.startIdleTimer() }
+    }
+
+    private func startIdleTimer() {
+        let interval = max(0.25, min(30, Self.idleTimeout / 4))
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + interval, repeating: interval)
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            if Date().timeIntervalSince(self.lastActivity) >= Self.idleTimeout { self.finish() }
+        }
+        t.resume()
+        idleTimer = t
     }
 
     // MARK: - Connect to upstream and start piping
@@ -171,7 +192,7 @@ nonisolated final class ProxySession: @unchecked Sendable {
             case .ready:
                 self.sendToUpstream(headerData: headerData, leftover: leftover)
             case .failed(let err):
-                self.onEvent?(.log(.error, "Upstream failed: \(err.localizedDescription)"))
+                self.onEvent?(.log(.error, "Upstream \(upstreamHost):\(upstreamPort) failed: \(err.localizedDescription) [\(Self.describe(conn.currentPath))]"))
                 self.sendError(status: "502 Bad Gateway",
                                body: "Upstream failed: \(err.localizedDescription)\n")
             case .cancelled:
@@ -180,6 +201,18 @@ nonisolated final class ProxySession: @unchecked Sendable {
             }
         }
         conn.start(queue: queue)
+    }
+
+    /// What the system said about the network path when a connection
+    /// failed: status, reason and interfaces. Used to tell a real outage
+    /// from a moment where macOS reports no usable path.
+    static func describe(_ path: NWPath?) -> String {
+        guard let path else { return "path: none" }
+        var parts = ["path: \(path.status)"]
+        if path.status != .satisfied { parts.append("reason: \(path.unsatisfiedReason)") }
+        let names = path.availableInterfaces.map { "\($0.name)(\($0.type))" }
+        parts.append("interfaces: \(names.isEmpty ? "none" : names.joined(separator: ","))")
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - CONNECT tunnel (passthrough, no header rewriting)
@@ -295,6 +328,7 @@ nonisolated final class ProxySession: @unchecked Sendable {
         client.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
             guard let self, !self.isDone else { return }
             if let data, !data.isEmpty {
+                self.lastActivity = Date()
                 let allowed = self.admitClientBytes(data)
                 if !allowed.isEmpty {
                     upstream.send(content: allowed, completion: .contentProcessed { [weak self] err in
@@ -364,6 +398,7 @@ nonisolated final class ProxySession: @unchecked Sendable {
             guard let self, !self.isDone else { return }
 
             if let data, !data.isEmpty {
+                self.lastActivity = Date()
                 if from === self.upstream, self.isStreamFraming, !self.statusChecked {
                     self.checkStreamStatus(data)
                 }
@@ -542,9 +577,12 @@ nonisolated final class ProxySession: @unchecked Sendable {
         client.cancel()
         upstream?.cancel()
         queue.async { [weak self] in
+            self?.idleTimer?.cancel()
+            self?.idleTimer = nil
             self?.upstream = nil
             self?.responseBuffer = nil
         }
+        onFinish?()
     }
 
     deinit {

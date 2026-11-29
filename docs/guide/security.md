@@ -26,7 +26,7 @@ That accessibility flag means:
 
 ### Threat model
 
-An attacker who has your CA private key can forge TLS certificates for any hostname, then — if they can also install a rogue CA or intercept traffic — impersonate any site to you. To get it, they need **all** of:
+An attacker who has your CA private key can forge TLS certificates for any hostname, then impersonate any site to you if they can also install a rogue CA or intercept traffic. To get it, they need **all** of:
 
 1. Read access to `ca.key` (POSIX 0o600, your-user-only)
 2. Access to the Keychain passphrase item (requires user session unlock)
@@ -36,7 +36,7 @@ None of these alone is sufficient. Full-disk encryption (FileVault) protects (1)
 
 ### Legacy migration
 
-Earlier builds stored the CA key in plaintext (despite a misleading comment claiming otherwise). On first launch of 0.9.48+, Proxymate detects an unencrypted key and transparently re-encrypts it in place. Leaf cert caches are invalidated and regenerated on demand — no user action required.
+Earlier builds stored the CA key in plaintext (despite a misleading comment claiming otherwise). On first launch of 0.9.48+, Proxymate detects an unencrypted key and transparently re-encrypts it in place. Leaf cert caches are invalidated and regenerated on demand. No user action required.
 
 ## Traffic privacy
 
@@ -44,22 +44,22 @@ Earlier builds stored the CA key in plaintext (despite a misleading comment clai
 
 Everything your Mac sends, in the clear:
 
-- Plain HTTP — full request (line, headers, body) and response
-- HTTPS **without** MITM — only the `CONNECT host:port` tunnel negotiation. The encrypted body passes through opaquely.
-- HTTPS **with** MITM — after the user trusts the root CA, Proxymate decrypts the TLS stream, applies filters, and re-encrypts toward upstream. Observable by Proxymate, not by anyone else on the wire.
+- Plain HTTP: full request (line, headers, body) and response
+- HTTPS **without** MITM: only the `CONNECT host:port` tunnel negotiation. The encrypted body passes through opaquely.
+- HTTPS **with** MITM: after the user trusts the root CA, mitmproxy decrypts the TLS stream and re-encrypts toward upstream, and reports request and response events to Proxymate. Proxymate uses them for logging and AI usage accounting. Block rules, content rules and exfiltration scanning do not run on the decrypted traffic: for HTTPS they see only the `CONNECT` request. The decrypted traffic is observable by the local mitmproxy sidecar and Proxymate, not by anyone else on the wire.
 
 ### What it does with that data
 
 - **Logs** (JSONL, local disk, rotating 2 MB × 5 files max)
 - **Stats** (aggregated counters, in-process)
-- **Rules** (matched against WAF / blacklist / exfiltration / AI detection)
-- **Optionally**: webhooks (if you configured any), Prometheus metrics (if enabled), iCloud sync (if enabled — sync your rules, not your traffic)
+- **Rules** (matched against WAF / blacklist / exfiltration / AI detection; for HTTPS, against the `CONNECT` request)
+- **Optionally**: webhooks (if you configured any), Prometheus metrics (if enabled), iCloud sync (if enabled; it syncs your rules, not your traffic)
 
 ### What it never does
 
 - Upload logs anywhere (no telemetry endpoint in the binary)
 - Send request bodies to a cloud service
-- Call home for updates (yet — Sparkle integration deferred to v1.0)
+- Call home for updates (yet; Sparkle integration deferred to v1.0)
 - Collect analytics, device identifiers, or user-agent fingerprints
 
 The only outbound calls Proxymate makes on its own are list-refresh fetches to the URLs in `BlacklistManager` (Steven Black, NoCoin, URLhaus, etc.), and those only when enabled and only on the hosts you see.
@@ -68,16 +68,15 @@ The only outbound calls Proxymate makes on its own are list-refresh fetches to t
 
 ### What needs admin
 
-Two things:
+One thing: modifying system proxy settings (`networksetup`). Enable runs it with administrator privileges, skipped when the system already points at the same host and port. Disable and Quit run it as your user first, which is enough for an admin account, and ask for the admin password only if a proxy is still on.
 
-1. Modifying system proxy settings (`networksetup -setwebproxy`). Required once per toggle (idempotent — re-applied only when the setting actually drifts).
-2. Installing the root CA with `trustRoot` attribute into the system keychain. Once, at CA trust time.
+Trusting the root CA does not run as root: `security add-trusted-cert` runs as your user and adds the CA to your login keychain with a `trustRoot` setting for your user only. macOS shows its own dialog (password or Touch ID).
 
 Nothing else in the app runs as root. The listener, WAF, MITM pipeline, logger, rule engine, and all UI run as your user.
 
 ### How privilege is requested
 
-Proxymate invokes `osascript` with `do shell script ... with administrator privileges`. macOS renders the native authorization dialog (including Touch ID if enabled). The prompt is short-lived — the auth is cached for ~5 minutes per the macOS default.
+Proxymate invokes `osascript` with `do shell script ... with administrator privileges`, passing the script as an argument quoted by AppleScript; nothing is written to disk. macOS renders the native authorization dialog (including Touch ID if enabled). The prompt is short-lived: the auth is cached for ~5 minutes per the macOS default.
 
 There is **no privileged helper daemon** in the current build. No launchd plist is installed. Quitting Proxymate removes the privilege entirely; nothing remains root on your Mac.
 
@@ -112,5 +111,4 @@ All releases ship:
 
 - A compromised Mac. If malware runs as your user, it can read `~/Library/Application Support/Proxymate` and the Keychain item as easily as Proxymate itself can.
 - A compromised upstream. If you configure Proxymate to forward via a hostile upstream proxy, that upstream sees everything Proxymate sends it.
-- TLS 1.3 + encrypted Client Hello (ECH). Where the SNI is encrypted, Proxymate cannot match rules on the hostname before the tunnel is established. For these sites, MITM is required — or don't filter them.
 - DNS-level tracking. Proxymate doesn't run a DNS server. If your OS resolver leaks, Proxymate can't fix that.

@@ -83,7 +83,7 @@ The system-proxy config includes these in the bypass list automatically:
 - `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
 - `169.254.0.0/16`
 
-Traffic to these destinations skips the proxy entirely — so your local dev server, Bonjour discovery, and LAN-only services continue to work with zero configuration.
+Traffic to these destinations skips the proxy entirely, so your local dev server, Bonjour discovery, and LAN-only services continue to work with zero configuration.
 
 ## Prometheus metrics
 

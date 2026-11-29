@@ -19,6 +19,7 @@
 //
 
 import Foundation
+import CryptoKit
 import Security
 import AppKit
 
@@ -226,12 +227,16 @@ nonisolated final class TLSManager: @unchecked Sendable {
     /// passphrase is deleted; that's the desired behavior (revocation).
     func removeCA() {
         queue.sync {
+            // Delete exactly this CA's certificate from the login keychain.
+            // A query by label alone also matches older Proxymate CAs in the
+            // System keychain and removed at most one of them, so the
+            // current certificate could stay behind (measured 2026-11-29).
+            let fingerprint = exportCACertDER().map(Self.sha1Hex)
             try? FileManager.default.removeItem(at: caDir)
-            let certQuery: [String: Any] = [
-                kSecClass as String: kSecClassCertificate,
-                kSecAttrLabel as String: caLabel,
-            ]
-            SecItemDelete(certQuery as CFDictionary)
+            if let fingerprint {
+                // The same certificate can be stored more than once.
+                for _ in 0..<3 where Self.runSecurity(Self.deleteCertificateArguments(sha1: fingerprint)) == nil {}
+            }
             deletePassphrase(account: caPassphraseAccount)
             deletePassphrase(account: leafPassphraseAccount)
             leafCache.removeAll()
@@ -250,18 +255,66 @@ nonisolated final class TLSManager: @unchecked Sendable {
         return data
     }
 
-    /// Trust the CA system-wide via security add-trusted-cert (admin password).
-    /// Uses argument array (not shell string) to prevent command injection via caCertPath.
-    func promptUserToTrust() {
-        guard FileManager.default.fileExists(atPath: caCertPath) else { return }
-        // Shell-escape the path to prevent injection from usernames with metacharacters
-        let safePath = caCertPath.replacingOccurrences(of: "'", with: "'\\''")
-        let script = "security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain '\(safePath)'"
-        Task {
-            try? await Task.detached(priority: .userInitiated) {
-                try PrivilegedHelper.shared.runAsRoot(script)
-            }.value
+    /// The CA is trusted in the user's own trust domain and stored in the
+    /// login keychain. The admin domain with the System keychain cannot work
+    /// from the app: as root, macOS refuses the trust change ("no user
+    /// interaction was possible"), and as the user the System keychain is not
+    /// writable. Measured on 2026-11-29. Run as the user, `security` shows the
+    /// macOS authorization dialog itself (password or Touch ID).
+    static var loginKeychainPath: String {
+        NSHomeDirectory() + "/Library/Keychains/login.keychain-db"
+    }
+
+    static func trustArguments(caPath: String) -> [String] {
+        ["add-trusted-cert", "-r", "trustRoot", "-k", loginKeychainPath, caPath]
+    }
+
+    static func untrustArguments(caPath: String) -> [String] {
+        ["remove-trusted-cert", caPath]
+    }
+
+    static func deleteCertificateArguments(sha1: String) -> [String] {
+        ["delete-certificate", "-Z", sha1, loginKeychainPath]
+    }
+
+    static func sha1Hex(_ data: Data) -> String {
+        Insecure.SHA1.hash(data: data).map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// Asks macOS to trust the CA for this user. Blocks until the user
+    /// answers the dialog. Returns nil on success, otherwise what went wrong.
+    func trustCA() -> String? {
+        guard FileManager.default.fileExists(atPath: caCertPath) else {
+            return "the CA file does not exist"
         }
+        return Self.runSecurity(Self.trustArguments(caPath: caCertPath))
+    }
+
+    /// Removes this user's trust setting for the CA. Blocks until the user
+    /// answers the dialog. Returns nil on success, otherwise what went wrong.
+    func untrustCA() -> String? {
+        guard FileManager.default.fileExists(atPath: caCertPath) else {
+            return "the CA file does not exist"
+        }
+        return Self.runSecurity(Self.untrustArguments(caPath: caCertPath))
+    }
+
+    /// Runs /usr/bin/security with an argument array, no shell. Returns nil
+    /// on exit status 0, otherwise its error output.
+    private static func runSecurity(_ args: [String]) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        p.arguments = args
+        p.standardOutput = FileHandle.nullDevice
+        let errPipe = Pipe()
+        p.standardError = errPipe
+        do { try p.run() } catch { return error.localizedDescription }
+        let err = errPipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        if p.terminationStatus == 0 { return nil }
+        let text = String(decoding: err, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "security exited with status \(p.terminationStatus)" : text
     }
 
     /// Check if CA is trusted by the system.

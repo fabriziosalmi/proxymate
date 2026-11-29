@@ -94,8 +94,20 @@ nonisolated final class SquidSidecar: @unchecked Sendable {
                 env["DYLD_LIBRARY_PATH"] = libDir
             }
             initProc.environment = env
-            try? initProc.run()
-            initProc.waitUntilExit()
+            // waitUntilExit() on a Process that failed to launch raises an
+            // Objective-C exception, so only wait after a successful run(),
+            // and bound the wait: a wedged cache init must not hang start().
+            do {
+                try initProc.run()
+            } catch {
+                throw SquidError.launchFailed("squid -z: \(error.localizedDescription)")
+            }
+            let initDeadline = Date().addingTimeInterval(30)
+            while initProc.isRunning && Date() < initDeadline { usleep(50_000) }
+            if initProc.isRunning {
+                MITMProxySidecar.terminateAndWait(initProc, timeout: 2)
+                throw SquidError.launchFailed("squid -z did not finish within 30 s")
+            }
 
             // Launch squid
             let p = Process()

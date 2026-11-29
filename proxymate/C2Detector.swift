@@ -12,12 +12,37 @@ import Foundation
 
 nonisolated struct C2Settings: Codable, Hashable, Sendable {
     var enabled: Bool = true
-    var action: Action = .block
+    // Alert by default: the path indicators (/ga.js, /fwlink and others)
+    // also match ordinary analytics and Microsoft links, so blocking by
+    // default breaks normal browsing. Settings saved earlier keep their
+    // stored action.
+    var action: Action = .alert
 
     enum Action: String, Codable, CaseIterable, Identifiable, Sendable {
         case alert = "Alert Only"
         case block = "Block"
         var id: String { rawValue }
+    }
+}
+
+extension C2Settings {
+    static let alertMigrationKey = "proxymate.c2.alertDefaultMigrated"
+
+    /// Until 0.9.62 the proxy ignored these settings, and the app saved the
+    /// old Block default with every other setting, so a saved Block was
+    /// almost never a choice that had any effect. Once per installation, a
+    /// saved Block becomes Alert Only, the new default. A Block chosen
+    /// after that is kept. Returns true when it changed the saved setting.
+    static func migrateSavedBlockToAlert(defaults: UserDefaults, key: String) -> Bool {
+        guard !defaults.bool(forKey: alertMigrationKey) else { return false }
+        defer { defaults.set(true, forKey: alertMigrationKey) }
+        guard let data = defaults.data(forKey: key),
+              var settings = try? JSONDecoder().decode(C2Settings.self, from: data),
+              settings.action == .block else { return false }
+        settings.action = .alert
+        guard let out = try? JSONEncoder().encode(settings) else { return false }
+        defaults.set(out, forKey: key)
+        return true
     }
 }
 

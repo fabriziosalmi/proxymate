@@ -143,34 +143,35 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual(result.skipped, 2)
     }
 
-    // MARK: - PrivilegedHelper escaper round-trip safety
+    // MARK: - PrivilegedHelper script passing
 
-    // Mirror of PrivilegedHelper.escapeForAppleScriptDouble, kept as a
-    // local copy because the original is `private`. Tests the same
-    // transformation; if the production rule diverges, this test will
-    // catch it via the assertions below.
-    private func escape(_ s: String) -> String {
-        s.replacingOccurrences(of: "\\", with: "\\\\")
-         .replacingOccurrences(of: "\"", with: "\\\"")
-         .replacingOccurrences(of: "\n", with: "\\n")
-         .replacingOccurrences(of: "\r", with: "\\r")
+    /// The privileged script is passed to osascript as an argument and
+    /// quoted by AppleScript. Run unprivileged here: the shell must receive
+    /// the script byte for byte, with no injection through quotes,
+    /// substitutions or newlines, and nothing may be written to disk.
+    func testPrivilegedScriptReachesTheShellVerbatim() throws {
+        let tricky = #"printf '%s|' "a'b" 'c"d' '$(echo pwned)' 'back\slash' 'x`id`y'; printf 'line2'"#
+        let tmp = FileManager.default.temporaryDirectory.path
+        let before = try FileManager.default.contentsOfDirectory(atPath: tmp).filter { $0.hasPrefix("proxymate-priv-") }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = PrivilegedHelper.osascriptArguments(for: tricky, privileged: false)
+        let out = Pipe(); proc.standardOutput = out
+        try proc.run(); proc.waitUntilExit()
+        let got = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+            .trimmingCharacters(in: .newlines)
+
+        XCTAssertEqual(proc.terminationStatus, 0)
+        XCTAssertEqual(got, #"a'b|c"d|$(echo pwned)|back\slash|x"# + "`id`" + "y|line2")
+        let after = try FileManager.default.contentsOfDirectory(atPath: tmp).filter { $0.hasPrefix("proxymate-priv-") }
+        XCTAssertEqual(before, after, "no script file may be written")
     }
 
-    func testAppleScriptEscaperHandlesNewlines() {
-        // Embedded LF/CR in the path must NOT survive into the AppleScript
-        // literal — they would terminate the string and let trailing bytes
-        // be re-interpreted as code.
-        let path = "/tmp/foo\nbar"
-        let escaped = escape(path)
-        XCTAssertFalse(escaped.contains("\n"))
-        XCTAssertTrue(escaped.contains("\\n"))
-    }
-
-    func testAppleScriptEscaperBackslashThenQuote() {
-        // Order matters: backslashes first, then quotes. Otherwise the
-        // backslash inserted by the quote escaper would itself be doubled.
-        let s = "a\\b\"c"
-        let escaped = escape(s)
-        XCTAssertEqual(escaped, "a\\\\b\\\"c")
+    func testPrivilegedArgumentsRequestAdminOnlyWhenAsked() {
+        XCTAssertTrue(PrivilegedHelper.osascriptArguments(for: "true", privileged: true)
+            .contains { $0.hasSuffix("with administrator privileges") })
+        XCTAssertFalse(PrivilegedHelper.osascriptArguments(for: "true", privileged: false)
+            .contains { $0.contains("administrator") })
     }
 }

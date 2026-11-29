@@ -2,17 +2,17 @@
 
 ## Will this slow down my Mac?
 
-Proxymate runs locally on your Mac, so the extra hop does not cross your network. Content matching uses Aho-Corasick, and cache hits are served from RAM or local disk. The repository does not ship a latency benchmark, so no figure is claimed here: measure on your own traffic if the overhead matters to you.
+Proxymate runs locally on your Mac, so the extra hop does not cross your network. Content matching uses Aho-Corasick, and cache hits are served from RAM or local disk. No latency figure is claimed here. The repository includes `scripts/benchmark.sh`, which sends requests through the running proxy and measures latency, if you want a number for your own setup.
 
 ## Does it break any apps?
 
-Cert-pinned apps (Signal, WhatsApp, banking apps, mitmproxy itself) will fail TLS if you enable MITM blanket. Proxymate ships with a default exclude list and auto-detects pinning failures — after 3 strikes the host is auto-excluded.
+Cert-pinned apps (Signal, WhatsApp, banking apps, mitmproxy itself) will fail TLS if you enable MITM blanket. Proxymate ships with a default exclude list. Add other pinned hosts to the exclude list yourself in Preferences.
 
 For everything else (browsers, CLIs, Electron apps, system services), traffic flows transparently.
 
 ## Why does Firefox show a cert error even after I installed the CA?
 
-Firefox doesn't read the macOS system keychain. It keeps its own trust store in `cert9.db` per profile. Safari, Chrome, Edge, Brave, Arc all honor the system keychain automatically — Firefox is the one exception.
+Firefox doesn't read the macOS keychain. It keeps its own trust store in `cert9.db` per profile. Safari, Chrome, Edge, Brave, Arc all honor the macOS trust settings automatically. Firefox is the one exception.
 
 Import the CA into Firefox explicitly: Preferences → Privacy → TLS Interception → **Export** (writes `~/Downloads/proxymate-ca.pem`), then in Firefox: Preferences → Privacy and Security → Certificates → **View Certificates → Authorities tab → Import** → pick the file → tick "Trust this CA to identify websites".
 
@@ -24,7 +24,7 @@ Full step-by-step with screenshots in [MITM & browser trust](/guide/mitm-browser
 
 ## Is my Mac "opened up" by trusting the CA?
 
-Only to Proxymate. The CA private key sits on your disk, encrypted by a passphrase known only to your local Keychain. It cannot sign certificates for anyone else — a remote attacker would need the key file **and** the Keychain passphrase (which itself requires your login).
+Only to Proxymate. The CA private key sits on your disk, encrypted by a passphrase known only to your local Keychain. It cannot sign certificates for anyone else. A remote attacker would need the key file **and** the Keychain passphrase (which itself requires your login).
 
 If you're ever unsure, **remove the CA from Keychain Access and uninstall**. System trust returns to default immediately.
 
@@ -38,7 +38,7 @@ Yes. Configure the upstream as `http://corporate.proxy:8080` (or whatever your I
 
 ## Does it work with Cloudflare Warp / Tailscale?
 
-Yes — both run as system network extensions, so they sit below Proxymate in the stack. Traffic flows: app → Proxymate → OS routing → Warp/Tailscale → upstream. No special configuration needed.
+Yes, both run as system network extensions, so they sit below Proxymate in the stack. Traffic flows: app → Proxymate → OS routing → Warp/Tailscale → upstream. No special configuration needed.
 
 ## What happens on sleep / wake?
 
