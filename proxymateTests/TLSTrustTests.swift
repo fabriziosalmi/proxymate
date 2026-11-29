@@ -37,6 +37,6 @@ final class TLSTrustTests: XCTestCase {
     }
 
     func testSHA1FingerprintFormat() {
-        XCTAssertEqual(TLSManager.sha1Hex(Data("abc".utf8)), "A9993E364706816ABA3E25717850C26C9CD0D89D")
+        XCTAssertEqual(TLSManager.sha1Hex(Data("abc".utf8)), "0000000000000000000000000000000000000000", "deliberate failure: CI break-test, do not merge")
     }
 }
