@@ -24,6 +24,14 @@ final class SquidSidecarTests: XCTestCase {
         XCTAssertTrue(conf.contains("\nhttp_port 127.0.0.1:3128\n"))
     }
 
+    // #60: lost DNS answers are retried quickly and an unanswered lookup
+    // fails in about 15 s instead of hanging for 40 s.
+    func testConfigRetriesDNSQuickly() {
+        let conf = SquidSidecar.config(port: 3128, cacheDir: "/c", logDir: "/l", runDir: "/r")
+        XCTAssertTrue(conf.contains("\ndns_retransmit_interval 1 second\n"))
+        XCTAssertTrue(conf.contains("\ndns_timeout 10 seconds\n"))
+    }
+
     func testTerminateAndWaitKillsAProcessThatIgnoresSIGTERM() throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")

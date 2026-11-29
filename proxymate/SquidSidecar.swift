@@ -257,6 +257,11 @@ nonisolated final class SquidSidecar: @unchecked Sendable {
 
         # Performance
         dns_nameservers 1.1.1.1 8.8.8.8
+        # A lost DNS answer is asked again after 1 s instead of 5 s, and a
+        # name with no answer fails after about 15 s instead of 40 s
+        # (measured with a stub resolver, #60); no change on normal hosts.
+        dns_retransmit_interval 1 second
+        dns_timeout 10 seconds
         connect_timeout 10 seconds
         read_timeout 30 seconds
         request_timeout 30 seconds
