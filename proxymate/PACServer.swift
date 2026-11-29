@@ -37,6 +37,7 @@ nonisolated final class PACServer: @unchecked Sendable {
     private var listener: NWListener?
     private var proxyPort: UInt16 = 0
     private var directDomains: [String] = []
+    private var extraDirect: [DirectDestination] = []
     private var socks5Port: UInt16 = 0
     private var settings = PACSettings()
 
@@ -91,6 +92,13 @@ nonisolated final class PACServer: @unchecked Sendable {
         }
     }
 
+    /// The user's own destinations that skip the proxy (Proxies → Direct).
+    func updateExtraDirect(_ entries: [DirectDestination]) {
+        queue.async { [weak self] in
+            self?.extraDirect = entries
+        }
+    }
+
     func updateProxyPort(_ port: UInt16) {
         queue.async { [weak self] in
             self?.proxyPort = port
@@ -123,7 +131,8 @@ nonisolated final class PACServer: @unchecked Sendable {
 
     private func generatePAC() -> String {
         Self.script(mode: settings.mode, proxyPort: proxyPort,
-                    socks5Port: socks5Port, directDomains: directDomains)
+                    socks5Port: socks5Port, directDomains: directDomains,
+                    extraDirect: extraDirect)
     }
 
     /// Destinations sent DIRECT in every mode, from the same lists as the
@@ -131,14 +140,23 @@ nonisolated final class PACServer: @unchecked Sendable {
     /// IPv4 literals in local and overlay-VPN ranges, and local or overlay
     /// domain suffixes. A name that merely starts with "10." or "127." is
     /// not an IPv4 literal and goes through the proxy.
-    static func localDirectBlock() -> String {
-        let nets = ProxyManager.bypassIPv4Ranges.map { r -> String in
+    static func localDirectBlock(extra: [DirectDestination] = []) -> String {
+        var ranges = ProxyManager.bypassIPv4Ranges
+        var domainSuffixes = ProxyManager.bypassDomainSuffixes
+        for e in extra {
+            switch e {
+            case .ipv4(let n, let p): ranges.append((n, p))
+            case .domain(let d): domainSuffixes.append(d)
+            }
+        }
+        let nets = ranges.map { r -> String in
             let mask = r.prefix == 0 ? 0 : UInt32.max << (32 - UInt32(r.prefix))
             let m = [24, 16, 8, 0].map { String((mask >> UInt32($0)) & 0xFF) }.joined(separator: ".")
             return "isInNet(host, \"\(r.network)\", \"\(m)\")"
         }.joined(separator: " ||\n             ")
-        let suffixes = ProxyManager.bypassDomainSuffixes
-            .map { "dnsDomainIs(host, \".\($0)\")" }.joined(separator: " || ")
+        // A suffix covers the name itself and every name under it.
+        let suffixes = domainSuffixes
+            .map { "host == \"\($0)\" || dnsDomainIs(host, \".\($0)\")" }.joined(separator: " || ")
         return """
             // Local and overlay-VPN destinations direct.
             if (isPlainHostName(host) || host == "localhost" || \(suffixes)) {
@@ -152,11 +170,12 @@ nonisolated final class PACServer: @unchecked Sendable {
     }
 
     static func script(mode: PACSettings.PACMode, proxyPort: UInt16,
-                       socks5Port: UInt16, directDomains: [String]) -> String {
+                       socks5Port: UInt16, directDomains: [String],
+                       extraDirect: [DirectDestination] = []) -> String {
         let proxy = "PROXY 127.0.0.1:\(proxyPort)"
         let socks = socks5Port > 0 ? "; SOCKS5 127.0.0.1:\(socks5Port)" : ""
         let fallback = "\(proxy)\(socks); DIRECT"
-        let localDirect = localDirectBlock()
+        let localDirect = localDirectBlock(extra: extraDirect)
 
         switch mode {
         case .allTraffic:

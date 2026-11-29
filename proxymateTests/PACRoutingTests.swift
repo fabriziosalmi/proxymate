@@ -23,8 +23,9 @@ final class PACRoutingTests: XCTestCase {
     """
 
     private func route(_ host: String, mode: PACSettings.PACMode = .allTraffic,
-                       direct: [String] = []) -> String {
-        let script = PACServer.script(mode: mode, proxyPort: 8080, socks5Port: 0, directDomains: direct)
+                       direct: [String] = [], extra: [DirectDestination] = []) -> String {
+        let script = PACServer.script(mode: mode, proxyPort: 8080, socks5Port: 0, directDomains: direct,
+                                      extraDirect: extra)
         let ctx = JSContext()!
         ctx.exceptionHandler = { _, e in XCTFail("PAC error: \(e?.toString() ?? "?")") }
         ctx.evaluateScript(helpers)
@@ -93,5 +94,17 @@ final class PACRoutingTests: XCTestCase {
             XCTAssertTrue(list.contains(entry), entry)
         }
         XCTAssertEqual(list.count, 12)
+    }
+
+    // #59: the user's own destinations go DIRECT in both modes.
+    func testUserDestinationsGoDirect() {
+        let extra: [DirectDestination] = [.domain("corp.example"), .ipv4(network: "203.0.113.0", prefix: 24)]
+        for mode in [PACSettings.PACMode.allTraffic, .smartBypass] {
+            XCTAssertEqual(route("corp.example", mode: mode, extra: extra), "DIRECT")
+            XCTAssertEqual(route("git.corp.example", mode: mode, extra: extra), "DIRECT")
+            XCTAssertEqual(route("203.0.113.77", mode: mode, extra: extra), "DIRECT")
+            XCTAssertTrue(route("notcorp.example", mode: mode, extra: extra).hasPrefix("PROXY"))
+            XCTAssertTrue(route("203.0.114.1", mode: mode, extra: extra).hasPrefix("PROXY"))
+        }
     }
 }

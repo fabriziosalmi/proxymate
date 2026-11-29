@@ -40,7 +40,7 @@ Yes. Configure the upstream as `http://corporate.proxy:8080` (or whatever your I
 
 Yes. Both run as system network extensions, below Proxymate in the stack: app → Proxymate → OS routing → Warp/Tailscale → upstream.
 
-Tailnet destinations skip the proxy: `100.64.0.0/10`, Tailscale's IPv6 range, `*.ts.net` and `*.netbird.cloud` are in the default bypass list. MagicDNS names resolve only through Tailscale's DNS, which the bundled Squid cannot use, so sending them through the proxy would fail. A tailnet with a custom domain (Headscale, self-hosted NetBird) is not covered yet.
+Tailnet destinations skip the proxy: `100.64.0.0/10`, Tailscale's IPv6 range, `*.ts.net` and `*.netbird.cloud` are in the default bypass list. MagicDNS names resolve only through Tailscale's DNS, which the bundled Squid cannot use, so sending them through the proxy would fail. For a tailnet with a custom domain (Headscale, self-hosted NetBird), add the domain under **Proxies → Direct**.
 
 ## What happens on sleep / wake?
 

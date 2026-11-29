@@ -53,6 +53,7 @@ Each value is a JSON-encoded `Data` blob of the matching settings struct, except
 | `proxymate.metrics.v1` | Prometheus endpoint settings |
 | `proxymate.webhook.v1` | Webhook settings |
 | `proxymate.cloudsync.v1` | iCloud sync settings |
+| `proxymate.direct.v1` | Your own destinations that skip the proxy |
 | `proxymate.wasEnabled` | Bool, session-resume flag for clean shutdown |
 | `proxymate.onboarded` | Bool, onboarding completed |
 
@@ -87,7 +88,11 @@ Traffic to these destinations skips the proxy entirely, so your local dev server
 
 The PAC script sends the same IPv4 ranges and domain suffixes `DIRECT`; PAC has no IPv6 range check, so the Tailscale IPv6 range applies to the system exceptions only.
 
-A tailnet with a custom domain (Headscale, self-hosted NetBird) is not covered yet.
+### Your own direct destinations
+
+**Proxies → Direct** adds destinations that skip the proxy, for names only your VPN can resolve: a Headscale or self-hosted NetBird domain, company names behind a VPN. Each entry is a domain (it covers the name and every name under it; `*.corp.example` and `corp.example` mean the same) or an IPv4 address or network such as `10.20.0.0/16`. Networks wider than `/8` are refused.
+
+Entries are validated before use: only letters, digits, dots, hyphens and one `/`. They are appended to the list above in both the system proxy exceptions and the PAC script, and saved under `proxymate.direct.v1`. While the proxy is on, a change is applied at once and macOS asks for your password; otherwise it applies at the next Enable.
 
 ## Prometheus metrics
 

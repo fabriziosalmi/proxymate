@@ -283,6 +283,7 @@ struct ProxiesView: View {
         case proxies = "Quick"
         case pools   = "Pools"
         case pac     = "PAC"
+        case direct  = "Direct"
         var id: String { rawValue }
     }
 
@@ -298,6 +299,7 @@ struct ProxiesView: View {
             case .proxies: QuickProxiesSection()
             case .pools:   PoolsSection()
             case .pac:     PACSection()
+            case .direct:  DirectSection()
             }
         }
     }
@@ -563,6 +565,84 @@ struct AddOverrideSheet: View {
             }
         }
         .padding(16).frame(width: 380)    }
+}
+
+// MARK: Direct section (destinations that skip the proxy)
+
+struct DirectSection: View {
+    @EnvironmentObject var state: AppState
+    @State private var entry = ""
+    @State private var refusal: String?
+
+    private var hint: String? {
+        let t = entry.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty { return nil }
+        if case .failure(let e) = DirectDestination.parse(t) { return e.message }
+        return nil
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Destinations here never go through the proxy: no rules, no logging, no cache. Use it for private networks whose names only your VPN can resolve, such as a Headscale tailnet with its own domain or company names behind a VPN.")
+                    .font(.caption2).foregroundStyle(.secondary)
+
+                HStack(spacing: 4) {
+                    TextField("corp.example or 10.20.0.0/16", text: $entry)
+                        .textFieldStyle(.roundedBorder).font(.caption)
+                        .accessibilityLabel("Domain or IPv4 network to skip the proxy")
+                        .onSubmit(add)
+                    Button("Add", action: add)
+                        .controlSize(.small)
+                        .disabled(entry.trimmingCharacters(in: .whitespaces).isEmpty || hint != nil)
+                        .help(hint ?? "Add this destination")
+                }
+                if let message = hint ?? refusal {
+                    Text(message).font(.caption2).foregroundStyle(.orange)
+                }
+                Text(state.isEnabled
+                     ? "Changes apply at once; macOS asks for your password to update the system proxy."
+                     : "Changes apply the next time you Enable.")
+                    .font(.caption2).foregroundStyle(.tertiary)
+
+                if state.directDestinations.isEmpty {
+                    Text("No destinations added.").font(.caption2).foregroundStyle(.tertiary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(state.directDestinations, id: \.self) { d in
+                            HStack(spacing: 6) {
+                                Button {
+                                    state.removeDirectDestination(d)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.plain)
+                                .help("Remove \(d)")
+                                .accessibilityLabel("Remove \(d)")
+                                Text(d).font(.system(.caption, design: .monospaced))
+                            }
+                        }
+                    }
+                }
+
+                DisclosureGroup {
+                    Text(ProxyManager.bypassList.joined(separator: ", "))
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .textSelection(.enabled)
+                } label: {
+                    Text("Always direct (\(ProxyManager.bypassList.count)): this Mac, local networks, Tailscale, NetBird")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+        }
+    }
+
+    private func add() {
+        refusal = state.addDirectDestination(entry)
+        if refusal == nil { entry = "" }
+    }
 }
 
 // MARK: PAC section
