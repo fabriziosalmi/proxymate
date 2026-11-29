@@ -6,12 +6,6 @@
 	objectVersion = 77;
 	objects = {
 
-/* Begin PBXBuildFile section */
-		011B83EA2F8BE52F007C4822 /* NIOCore in Frameworks */ = {isa = PBXBuildFile; productRef = 011B83E92F8BE52F007C4822 /* NIOCore */; };
-		011B83EC2F8BE52F007C4822 /* NIOHTTP1 in Frameworks */ = {isa = PBXBuildFile; productRef = 011B83EB2F8BE52F007C4822 /* NIOHTTP1 */; };
-		011B83EE2F8BE52F007C4822 /* NIOPosix in Frameworks */ = {isa = PBXBuildFile; productRef = 011B83ED2F8BE52F007C4822 /* NIOPosix */; };
-		011B83F12F8BE544007C4822 /* NIOSSL in Frameworks */ = {isa = PBXBuildFile; productRef = 011B83F02F8BE544007C4822 /* NIOSSL */; };
-/* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
 		01E363A52F8A4D660003B5AD /* PBXContainerItemProxy */ = {
@@ -46,10 +40,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				011B83EA2F8BE52F007C4822 /* NIOCore in Frameworks */,
-				011B83EE2F8BE52F007C4822 /* NIOPosix in Frameworks */,
-				011B83F12F8BE544007C4822 /* NIOSSL in Frameworks */,
-				011B83EC2F8BE52F007C4822 /* NIOHTTP1 in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -101,12 +91,6 @@
 				01E363212F87EA4E0003B5AD /* proxymate */,
 			);
 			name = proxymate;
-			packageProductDependencies = (
-				011B83E92F8BE52F007C4822 /* NIOCore */,
-				011B83EB2F8BE52F007C4822 /* NIOHTTP1 */,
-				011B83ED2F8BE52F007C4822 /* NIOPosix */,
-				011B83F02F8BE544007C4822 /* NIOSSL */,
-			);
 			productName = proxymate;
 			productReference = 01E3631F2F87EA4E0003B5AD /* proxymate.app */;
 			productType = "com.apple.product-type.application";
@@ -128,8 +112,6 @@
 				01E363A22F8A4D660003B5AD /* proxymateTests */,
 			);
 			name = proxymateTests;
-			packageProductDependencies = (
-			);
 			productName = proxymateTests;
 			productReference = 01E363A12F8A4D660003B5AD /* proxymateTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
@@ -162,10 +144,6 @@
 			);
 			mainGroup = 01E363162F87EA4E0003B5AD;
 			minimizedProjectReferenceProxies = 1;
-			packageReferences = (
-				011B83E82F8BE52F007C4822 /* XCRemoteSwiftPackageReference "swift-nio" */,
-				011B83EF2F8BE544007C4822 /* XCRemoteSwiftPackageReference "swift-nio-ssl" */,
-			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 01E363202F87EA4E0003B5AD /* Products */;
 			projectDirPath = "";
@@ -397,7 +375,6 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "proxymate/proxymate-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 			};
@@ -438,7 +415,6 @@
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_OBJC_BRIDGING_HEADER = "proxymate/proxymate-Bridging-Header.h";
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
 			};
@@ -516,47 +492,7 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		011B83E82F8BE52F007C4822 /* XCRemoteSwiftPackageReference "swift-nio" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/apple/swift-nio.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.77.0;
-			};
-		};
-		011B83EF2F8BE544007C4822 /* XCRemoteSwiftPackageReference "swift-nio-ssl" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/apple/swift-nio-ssl.git";
-			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.36.1;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
 
-/* Begin XCSwiftPackageProductDependency section */
-		011B83E92F8BE52F007C4822 /* NIOCore */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 011B83E82F8BE52F007C4822 /* XCRemoteSwiftPackageReference "swift-nio" */;
-			productName = NIOCore;
-		};
-		011B83EB2F8BE52F007C4822 /* NIOHTTP1 */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 011B83E82F8BE52F007C4822 /* XCRemoteSwiftPackageReference "swift-nio" */;
-			productName = NIOHTTP1;
-		};
-		011B83ED2F8BE52F007C4822 /* NIOPosix */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 011B83E82F8BE52F007C4822 /* XCRemoteSwiftPackageReference "swift-nio" */;
-			productName = NIOPosix;
-		};
-		011B83F02F8BE544007C4822 /* NIOSSL */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 011B83EF2F8BE544007C4822 /* XCRemoteSwiftPackageReference "swift-nio-ssl" */;
-			productName = NIOSSL;
-		};
-/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 01E363172F87EA4E0003B5AD /* Project object */;
 }

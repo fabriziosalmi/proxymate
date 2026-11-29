@@ -10,7 +10,7 @@ Proxymate is a **menu-bar app**. You install it, toggle it on, and every app on 
 
 ## What makes it different
 
-- **Zero dependencies.** Network.framework and Swift NIO only. No Python runtime at the app layer (the optional MITM sidecar is bundled and signed under one Developer ID).
+- **Zero dependencies.** Apple frameworks only, no third-party Swift packages. No Python runtime at the app layer (the optional MITM sidecar is bundled and signed under one Developer ID).
 - **Zero telemetry.** Besides your traffic, the app contacts other servers only for features you turn on: list downloads, DNS-over-HTTPS and iCloud sync.
 - **Zero-config defaults.** Install the CA, pick an upstream (direct / Squid / mitmproxy / your VPN), toggle on. The sensible rules are pre-populated.
 - **Native feel.** Panels use `NSPanel`, preferences via `UserDefaults`, logging via `OSLog`, trust flow via `security add-trusted-cert`. It behaves like a Mac app, because it is one.

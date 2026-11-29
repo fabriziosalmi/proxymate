@@ -35,14 +35,9 @@ rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}"
 
 echo "==> Archiving ${SCHEME}..."
-# Force manual signing across every target (main + SPM package targets
-# like swift-nio-ssl_NIOSSL). With CODE_SIGN_STYLE=Automatic in the
-# project, passing CODE_SIGN_IDENTITY on the CLI conflicts; switching
-# both the style and the identity explicitly resolves it for release.
-# swift-nio / swift-nio-ssl bundle targets produce resource bundles
-# that need no distribution signature — CODE_SIGN_IDENTITY="-" ad-hoc
-# signs them, which satisfies Xcode's archive validation without
-# requiring Developer ID on every dependency.
+# Force manual signing. With CODE_SIGN_STYLE=Automatic in the project,
+# passing CODE_SIGN_IDENTITY on the CLI conflicts; switching both the
+# style and the identity explicitly resolves it for release.
 xcodebuild archive \
     -project "${PROJECT_DIR}/proxymate.xcodeproj" \
     -scheme "${SCHEME}" \

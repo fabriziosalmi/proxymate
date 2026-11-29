@@ -29,7 +29,7 @@ Requirements:
 - Apple Silicon. Intel is not a supported target.
 - `pnpm` if you're touching `docs/` (the VitePress site)
 
-No external runtime dependencies for the app itself. The build pulls `swift-nio` and `swift-nio-ssl` via SPM; the rest is Apple-provided.
+No external dependencies for the app itself: it builds with Apple frameworks only, no Swift packages.
 
 ## Running the tests
 
@@ -65,7 +65,7 @@ Every push to `main` that touches `docs/**` redeploys the site via `.github/work
 There's no automated linter. Follow existing patterns:
 
 - **Concurrency**: the project uses Swift's `MainActor` default. Non-UI singletons are `nonisolated final class ... @unchecked Sendable`, each with a private serial `DispatchQueue` as the sync boundary. Prefer actors for new singletons if the API shape allows.
-- **No external dependencies** unless the Apple stack genuinely can't do the job. Swift NIO is the only exception (needed for event-driven TLS beyond what Network.framework cleanly exposes).
+- **No external dependencies** unless the Apple stack genuinely can't do the job.
 - **No force unwraps** in release paths. Failable inits return nil; call sites handle the failure.
 - **Everything privileged goes through `PrivilegedHelper`.** Don't spawn `osascript` or `sudo` from new code paths.
 - **New features are feature-flagged** via `UserDefaults` keys prefixed `proxymate.*`. Default off until a tester validates behaviour.

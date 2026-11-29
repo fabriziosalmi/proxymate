@@ -38,7 +38,6 @@ final class AppState: ObservableObject {
     @Published var caTrustBusy = false
     @Published var aiAgentSettings = AIAgentSettings()
     @Published var loopBreakerSettings = LoopBreakerSettings()
-    @Published var processRules: [ProcessRule] = []
     @Published var aiSettings = AISettings()
     @Published var aiProviderStats: [String: AIProviderStats] = [:]
     @Published var blacklistSources: [BlacklistSource] = []
@@ -136,7 +135,6 @@ final class AppState: ObservableObject {
     private let beaconingKey   = "proxymate.beaconing.v1"
     private let c2Key          = "proxymate.c2.v1"
     private let loopBreakerKey = "proxymate.loopbreaker.v2"  // v2: raised thresholds
-    private let processRulesKey = "proxymate.processrules.v1"
     private let cloudSyncKey   = "proxymate.cloudsync.v1"
     private let diskCacheKey   = "proxymate.diskcache.v1"
     private let metricsKey     = "proxymate.metrics.v1"
@@ -1383,7 +1381,6 @@ final class AppState: ObservableObject {
         if let data = try? JSONEncoder().encode(beaconingSettings) { d.set(data, forKey: beaconingKey) }
         if let data = try? JSONEncoder().encode(c2Settings) { d.set(data, forKey: c2Key) }
         if let data = try? JSONEncoder().encode(loopBreakerSettings) { d.set(data, forKey: loopBreakerKey) }
-        if let data = try? JSONEncoder().encode(processRules) { d.set(data, forKey: processRulesKey) }
         if let data = try? JSONEncoder().encode(cloudSyncSettings) { d.set(data, forKey: cloudSyncKey) }
         if let data = try? JSONEncoder().encode(diskCacheSettings) { d.set(data, forKey: diskCacheKey) }
         if let data = try? JSONEncoder().encode(metricsSettings) { d.set(data, forKey: metricsKey) }
@@ -1415,6 +1412,16 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Settings keys of features that were removed. Their values are never
+    /// read again, so they are deleted on load instead of lingering forever.
+    nonisolated static let retiredSettingsKeys = [
+        "proxymate.processrules.v1",  // per-app process rules, never enforced (#48)
+    ]
+
+    nonisolated static func removeRetiredSettings(defaults: UserDefaults) {
+        for key in retiredSettingsKeys { defaults.removeObject(forKey: key) }
+    }
+
     private func load() {
         let d = UserDefaults.standard
         if let arr: [ProxyConfig] = decodeDefaults([ProxyConfig].self, key: proxiesKey) { proxies = arr }
@@ -1431,7 +1438,7 @@ final class AppState: ObservableObject {
         if c2Migrated {
             log(.info, "C2 detection now alerts instead of blocking, the new default. Choose Block again under WAF → Threats if you want it.")
         }
-        if let arr: [ProcessRule] = decodeDefaults([ProcessRule].self, key: processRulesKey) { processRules = arr }
+        Self.removeRetiredSettings(defaults: d)
         if let s = decodeDefaults(LoopBreakerSettings.self, key: loopBreakerKey) { loopBreakerSettings = s }
         if let s = decodeDefaults(CloudSyncSettings.self, key: cloudSyncKey) { cloudSyncSettings = s }
         if let s = decodeDefaults(DiskCacheSettings.self, key: diskCacheKey) { diskCacheSettings = s }

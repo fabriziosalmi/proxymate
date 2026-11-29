@@ -111,7 +111,7 @@ App traffic → System proxy → LocalProxy (loopback, random port)
                                 └─ PoolRouter → upstream
 ```
 
-Single-process. Network.framework + swift-nio. No frameworks, no background daemons, no external processes on the hot path. MITM uses a signed `mitmproxy` sidecar spawned on demand when interception is enabled.
+Single-process, built on Network.framework with no third-party Swift packages. No background daemons, no external processes on the hot path. MITM uses a signed `mitmproxy` sidecar spawned on demand when interception is enabled.
 
 ## Testing
 

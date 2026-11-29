@@ -63,8 +63,6 @@ nonisolated struct MITMSettings: Codable, Hashable, Sendable {
         "*.mediasetplay.mediaset.it", "*.mediaset.it",
         "*.la7.it",
     ]
-    // WebSocket hosts are auto-excluded at runtime when detected
-    // (see MITMHandler.processRequest WebSocket upgrade detection)
     var caInstalled: Bool = false
 }
 
@@ -94,19 +92,16 @@ nonisolated final class TLSManager: @unchecked Sendable {
     private var leafCache: [String: SecIdentity] = [:]
     private let leafCacheMaxSize = 500
 
-    // Pinning detection (capped to prevent unbounded growth over long sessions)
-    private var pinningFailures: [String: Int] = [:]
+    // Hosts excluded from interception at runtime (capped to prevent
+    // unbounded growth over long sessions)
     private var runtimeExcludes: Set<String> = []
     // FIFO order for LRU eviction of runtimeExcludes when the cap is reached.
     // Parallel to the Set — constant-time contains() via the Set, bounded-time
     // evict via the Array. Insertion appends; eviction pops from front.
     private var runtimeExcludeOrder: [String] = []
-    private let pinningMaxEntries = 5_000
-    private let pinningAutoExcludeThreshold = 3
     private let runtimeExcludesCap = 5_000
 
-    // Streaming-media auto-exclude state machine. Separate from pinning because
-    // its semantics are: "host has served >=2 magic-validated streaming bytes
+    // Streaming-media auto-exclude state machine. Its semantics are: "host has served >=2 magic-validated streaming bytes
     // within 60 s → trust it's genuine media, bypass MITM for future conns."
     // Single-response hits (notification sound, one-shot podcast) stream
     // pass-through but do NOT permanently exclude the host.
@@ -340,8 +335,8 @@ nonisolated final class TLSManager: @unchecked Sendable {
     ///
     /// The shared `queue` is held only for cache lookups and a brief secret
     /// fetch — the openssl shell pipeline runs without any lock so unrelated
-    /// TLSManager calls (`shouldIntercept`, `recordHandshakeFailure`,
-    /// `addRuntimeExclude`, …) don't queue behind 200–500 ms of cert
+    /// TLSManager calls (`shouldIntercept`, `getRuntimeExcludes`, …)
+    /// don't queue behind 200–500 ms of cert
     /// forging. Concurrent calls for the same first-seen host may produce
     /// equivalent certs once; the disk write is atomic so the last one wins.
     func identityForHost(_ hostname: String) throws -> SecIdentity {
@@ -494,11 +489,8 @@ nonisolated final class TLSManager: @unchecked Sendable {
         // HSTS preload
         if HSTSPreload.isPreloaded(h) { return false }
 
-        // Runtime excludes and pinning failures — read under queue lock to avoid data race
-        let excluded: Bool = queue.sync {
-            runtimeExcludes.contains(h) ||
-            (pinningFailures[h] ?? 0) >= pinningAutoExcludeThreshold
-        }
+        // Runtime excludes, read under the queue lock to avoid a data race
+        let excluded: Bool = queue.sync { runtimeExcludes.contains(h) }
         if excluded { return false }
 
         // User excludes
@@ -514,33 +506,6 @@ nonisolated final class TLSManager: @unchecked Sendable {
             if matchesWildcard(host: h, pattern: pattern.lowercased()) { return true }
         }
         return false
-    }
-
-    /// Record handshake failure. Returns true if host should be auto-excluded.
-    func recordHandshakeFailure(host: String) -> Bool {
-        queue.sync {
-            let h = host.lowercased()
-            if pinningFailures.count >= pinningMaxEntries { pinningFailures.removeAll() }
-            let count = (pinningFailures[h] ?? 0) + 1
-            pinningFailures[h] = count
-            return count >= pinningAutoExcludeThreshold
-        }
-    }
-    
-    /// Get failure count for a host (for logging)
-    func failureCount(for host: String) -> Int {
-        queue.sync {
-            pinningFailures[host.lowercased()] ?? 0
-        }
-    }
-    
-    /// Add host to runtime excludes (triggered by cert pinning detection).
-    /// Maintains FIFO order and evicts the oldest entry once the cap is hit.
-    func addRuntimeExclude(host: String) {
-        let lower = host.lowercased()
-        queue.async { [self] in
-            insertRuntimeExcludeLocked(lower)
-        }
     }
 
     /// Must be called with `queue` held (sync or async). Single source of
@@ -717,7 +682,6 @@ nonisolated final class TLSManager: @unchecked Sendable {
 
     func resetPinningHistory() {
         queue.sync {
-            pinningFailures.removeAll()
             runtimeExcludes.removeAll()
             runtimeExcludeOrder.removeAll()
             streamingCandidates.removeAll()

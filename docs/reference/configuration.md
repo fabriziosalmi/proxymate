@@ -45,7 +45,6 @@ Each value is a JSON-encoded `Data` blob of the matching settings struct, except
 | `proxymate.loopbreaker.v2` | Agent loop breaker thresholds |
 | `proxymate.beaconing.v1` | Beaconing detector settings |
 | `proxymate.c2.v1` | C2 detector settings |
-| `proxymate.processrules.v1` | Per-process rules |
 | `proxymate.cache.v1` | L1 RAM cache settings |
 | `proxymate.diskcache.v1` | L2 disk cache settings |
 | `proxymate.dns.v1` | DNS-over-HTTPS settings |
