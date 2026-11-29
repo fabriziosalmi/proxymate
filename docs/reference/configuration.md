@@ -77,12 +77,17 @@ The proxy port is logged on each start: check the **Logs** tab or `proxymate.log
 
 The system-proxy config includes these in the bypass list automatically:
 
-- `localhost`, `127.0.0.1`, `::1`
+- `localhost`, `::1`, `127.0.0.0/8`
 - `*.local`
 - `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`
 - `169.254.0.0/16`
+- Overlay VPNs: `100.64.0.0/10` (Tailscale and NetBird addresses), `fd7a:115c:a1e0::/48` (Tailscale IPv6), `*.ts.net` (Tailscale MagicDNS), `*.netbird.cloud` (NetBird)
 
-Traffic to these destinations skips the proxy entirely, so your local dev server, Bonjour discovery, and LAN-only services continue to work with zero configuration.
+Traffic to these destinations skips the proxy entirely, so your local dev server, Bonjour discovery, LAN-only services and tailnet hosts continue to work with zero configuration. Overlay VPN names resolve only through the VPN's own DNS, which the bundled Squid cannot use, so they must not go through the proxy.
+
+The PAC script sends the same IPv4 ranges and domain suffixes `DIRECT`; PAC has no IPv6 range check, so the Tailscale IPv6 range applies to the system exceptions only.
+
+A tailnet with a custom domain (Headscale, self-hosted NetBird) is not covered yet.
 
 ## Prometheus metrics
 

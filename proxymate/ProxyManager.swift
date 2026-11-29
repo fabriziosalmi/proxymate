@@ -33,13 +33,26 @@ enum ProxyManagerError: LocalizedError {
 
 enum ProxyManager {
 
-    /// Domains/IPs that bypass the proxy (local networks, localhost, etc.)
-    nonisolated private static let bypassDomains = [
-        "localhost", "127.0.0.1", "::1",
-        "*.local",
-        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-        "169.254.0.0/16",
-    ].joined(separator: " ")
+    /// Destinations that never go through the proxy: this Mac, the local
+    /// network, and overlay VPNs (Tailscale, NetBird). Overlay names only
+    /// resolve through the VPN's own DNS, which Squid cannot see, and their
+    /// traffic is private anyway. The PAC script uses the same lists.
+    nonisolated static let bypassIPv4Ranges: [(network: String, prefix: Int)] = [
+        ("127.0.0.0", 8),
+        ("10.0.0.0", 8), ("172.16.0.0", 12), ("192.168.0.0", 16),
+        ("169.254.0.0", 16),
+        ("100.64.0.0", 10),          // CGNAT space: Tailscale, NetBird
+    ]
+    nonisolated static let bypassDomainSuffixes = [
+        "local",
+        "ts.net",                    // Tailscale MagicDNS
+        "netbird.cloud",             // NetBird
+    ]
+    nonisolated static let bypassList: [String] =
+        ["localhost", "::1", "fd7a:115c:a1e0::/48"]        // last: Tailscale IPv6
+        + bypassIPv4Ranges.map { "\($0.network)/\($0.prefix)" }
+        + bypassDomainSuffixes.map { "*.\($0)" }
+    nonisolated private static let bypassDomains = bypassList.joined(separator: " ")
 
     nonisolated static func enable(proxy: ProxyConfig, pacURL: String? = nil) async throws {
         // Strict input validation: proxy.host and proxy.port are interpolated
@@ -54,9 +67,12 @@ enum ProxyManager {
         // admin-password prompts on wake-from-sleep and network-interface
         // changes (NWPathMonitor fires on Wi-Fi/Ethernet/VPN transitions),
         // where the settings almost always already match.
+        // The bypass list is compared too, so an update that adds entries
+        // reaches installs whose host and port did not change.
         if pacURL == nil,
            let current = await currentProxy(),
-           current.host == proxy.host && current.port == proxy.port {
+           current.host == proxy.host && current.port == proxy.port,
+           await currentExceptions() == bypassList {
             return
         }
 
@@ -199,6 +215,15 @@ enum ProxyManager {
             let host = proxies[kSCPropNetProxiesHTTPProxy as String] as? String ?? ""
             let port = proxies[kSCPropNetProxiesHTTPPort as String] as? Int ?? 0
             return host.isEmpty ? nil : (host, port)
+        }.value
+    }
+
+    /// The system proxy exceptions currently in effect, in order.
+    nonisolated static func currentExceptions() async -> [String] {
+        await Task.detached(priority: .utility) { () -> [String] in
+            guard let store = SCDynamicStoreCreate(nil, "Proxymate" as CFString, nil, nil),
+                  let proxies = SCDynamicStoreCopyProxies(store) as? [String: Any] else { return [] }
+            return proxies[kSCPropNetProxiesExceptionsList as String] as? [String] ?? []
         }.value
     }
 

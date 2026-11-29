@@ -34,11 +34,13 @@ No. Proxymate is a plain macOS application. You do not need to install Xcode, th
 
 ## Can I use it with my corporate VPN?
 
-Yes. Configure the upstream as `http://corporate.proxy:8080` (or whatever your IT gave you). Proxymate listens locally, forwards through the VPN proxy, applies your rules on top. Bypass list covers `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, and `*.local` by default.
+Yes. Configure the upstream as `http://corporate.proxy:8080` (or whatever your IT gave you). Proxymate listens locally, forwards through the VPN proxy, applies your rules on top. The bypass list covers `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `*.local` by default (full list in the configuration reference).
 
 ## Does it work with Cloudflare Warp / Tailscale?
 
-Yes, both run as system network extensions, so they sit below Proxymate in the stack. Traffic flows: app → Proxymate → OS routing → Warp/Tailscale → upstream. No special configuration needed.
+Yes. Both run as system network extensions, below Proxymate in the stack: app → Proxymate → OS routing → Warp/Tailscale → upstream.
+
+Tailnet destinations skip the proxy: `100.64.0.0/10`, Tailscale's IPv6 range, `*.ts.net` and `*.netbird.cloud` are in the default bypass list. MagicDNS names resolve only through Tailscale's DNS, which the bundled Squid cannot use, so sending them through the proxy would fail. A tailnet with a custom domain (Headscale, self-hosted NetBird) is not covered yet.
 
 ## What happens on sleep / wake?
 
