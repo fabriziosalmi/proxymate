@@ -8,6 +8,8 @@ Proxymate's socket.
 """
 import importlib.util
 import os
+import re
+import socket
 import sys
 import tempfile
 import types
@@ -130,7 +132,8 @@ class ThresholdTests(unittest.TestCase):
         self.addon._record_streaming_response(host, "audio/mpeg")
 
     def excluded(self, host):
-        return f"^{host.lower().replace('.', chr(92) + '.')}$" in CTX.options.ignore_hosts
+        # mitmproxy matches ignore_hosts against "host:port".
+        return any(re.match(p, f"{host.lower()}:443") for p in CTX.options.ignore_hosts)
 
     def test_first_response_is_only_a_candidate(self):
         self.record("radio.example")
@@ -141,7 +144,7 @@ class ThresholdTests(unittest.TestCase):
         self.now += 30
         self.record("radio.example")
         self.assertTrue(self.excluded("radio.example"))
-        self.assertEqual(CTX.options.ignore_hosts, [r"^radio\.example$"])
+        self.assertEqual(CTX.options.ignore_hosts, [r"^radio\.example:\d+$"])
 
     def test_responses_further_apart_than_the_window_do_not(self):
         self.record("radio.example")
@@ -152,7 +155,7 @@ class ThresholdTests(unittest.TestCase):
     def test_excluded_host_is_added_once(self):
         for _ in range(4):
             self.record("radio.example")
-        self.assertEqual(CTX.options.ignore_hosts, [r"^radio\.example$"])
+        self.assertEqual(CTX.options.ignore_hosts, [r"^radio\.example:\d+$"])
 
     def test_host_case_does_not_matter(self):
         self.record("Radio.Example")
@@ -165,6 +168,60 @@ class ThresholdTests(unittest.TestCase):
             self.record(f"h{i}.example")
         self.assertEqual(len(self.addon._streaming_hosts), ADDON.STREAMING_HOSTS_CAP)
         self.assertNotIn("h0.example", self.addon._streaming_hosts)
+
+
+class IgnoreHostsPatternTests(unittest.TestCase):
+    """The pattern must match what mitmproxy compares: "host:port"."""
+
+    def setUp(self):
+        self.addon = ADDON.ProxymateAddon()
+        CTX.options.ignore_hosts = []
+
+    def test_pattern_matches_host_and_port_only(self):
+        self.addon._record_streaming_response("radio.example", "audio/mpeg")
+        self.addon._record_streaming_response("radio.example", "audio/mpeg")
+        [p] = CTX.options.ignore_hosts
+        self.assertTrue(re.match(p, "radio.example:443"))
+        self.assertTrue(re.match(p, "radio.example:8443"))
+        for other in ["radioXexample:443", "radio.example.evil.com:443", "eviltradio.example:443"]:
+            self.assertFalse(re.match(p, other), other)
+
+
+class SocketReconnectTests(unittest.TestCase):
+    """The addon may start before Proxymate's socket exists."""
+
+    def setUp(self):
+        self.now = 1000.0
+        p = mock.patch.object(ADDON.time, "monotonic", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addon = ADDON.ProxymateAddon()
+        self.assertIsNone(self.addon.sock, "no socket at start")
+
+    def listen(self):
+        os.makedirs(os.path.dirname(ADDON.SOCKET_PATH), exist_ok=True)
+        if os.path.exists(ADDON.SOCKET_PATH):
+            os.remove(ADDON.SOCKET_PATH)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(ADDON.SOCKET_PATH)
+        srv.listen(1)
+        srv.settimeout(2)
+        self.addCleanup(lambda: (srv.close(), os.path.exists(ADDON.SOCKET_PATH) and os.remove(ADDON.SOCKET_PATH)))
+        return srv
+
+    def test_connects_once_the_socket_appears(self):
+        srv = self.listen()
+        self.now += ADDON.RECONNECT_INTERVAL_SEC + 1
+        self.addon._send({"type": "log", "level": "info", "message": "hello"})
+        conn, _ = srv.accept()
+        self.addCleanup(conn.close)
+        self.assertIn(b'"hello"', conn.recv(4096))
+
+    def test_does_not_retry_on_every_event(self):
+        self.listen()
+        self.now += 1
+        self.addon._send({"type": "log", "level": "info", "message": "too soon"})
+        self.assertIsNone(self.addon.sock)
 
 
 if __name__ == "__main__":

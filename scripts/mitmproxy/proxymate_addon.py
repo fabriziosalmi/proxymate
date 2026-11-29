@@ -11,6 +11,7 @@ Events sent:
 """
 
 import json
+import re
 import os
 import signal
 import socket
@@ -49,6 +50,7 @@ _STREAMING_MEDIA_EXACT = {
 #  - STREAMING_HOSTS_CAP = 256 → LRU cap on the excluded-host set.
 #    Prevents unbounded growth across long sessions.
 STREAMING_THRESHOLD = 2
+RECONNECT_INTERVAL_SEC = 5
 STREAMING_WINDOW_SEC = 60
 STREAMING_HOSTS_CAP = 256
 
@@ -149,6 +151,7 @@ def _matches_streaming_magic(chunk: bytes, content_type: str) -> bool:
 class ProxymateAddon:
     def __init__(self):
         self.sock = None
+        self._last_connect_attempt = 0.0
         self.lock = threading.Lock()
         self._parent_pid = os.getppid()
         # LRU of hosts that have graduated to ignore_hosts (value is time of
@@ -169,6 +172,7 @@ class ProxymateAddon:
 
     def _connect(self):
         """Connect to Proxymate Unix socket."""
+        self._last_connect_attempt = time.monotonic()
         try:
             if os.path.exists(SOCKET_PATH):
                 self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -196,9 +200,14 @@ class ProxymateAddon:
         t.start()
 
     def _send(self, event: dict):
-        """Send event to Proxymate (fire-and-forget)."""
+        """Send event to Proxymate (fire-and-forget). When the socket was not
+        there at start, try again, at most every RECONNECT_INTERVAL_SEC."""
         if not self.sock:
-            return
+            if time.monotonic() - self._last_connect_attempt < RECONNECT_INTERVAL_SEC:
+                return
+            self._connect()
+            if not self.sock:
+                return
         try:
             data = json.dumps(event).encode() + b"\n"
             with self.lock:
@@ -341,7 +350,9 @@ class ProxymateAddon:
         # it outside the lock to avoid holding a lock across ctx calls.
         try:
             current = list(ctx.options.ignore_hosts or [])
-            pattern = f"^{host.replace('.', r'\.')}$"
+            # mitmproxy matches ignore_hosts against "host:port"; a pattern
+            # ending at the host name never matched, so no host was excluded.
+            pattern = f"^{re.escape(host)}:\\d+$"
             if pattern not in current:
                 ctx.options.update(ignore_hosts=current + [pattern])
         except Exception as e:

@@ -723,6 +723,7 @@ final class AppState: ObservableObject {
                     self.log(.info, "Root CA generated and stored in Keychain")
                     self.generatingMITMCA = false
                     self.refreshCATrust()
+                    self.restartInterceptionForNewCA()
                 }
             } catch {
                 await MainActor.run {
@@ -797,6 +798,17 @@ final class AppState: ObservableObject {
         mitmSettings.caInstalled = true
         save()
         refreshCATrust()
+        restartInterceptionForNewCA()
+    }
+
+    /// The sidecar loads the CA once, at start: after a new CA it restarts
+    /// so intercepted sites are signed by the CA the user trusts.
+    private func restartInterceptionForNewCA() {
+        guard isEnabled, mitmSettings.enabled else { return }
+        var off = mitmSettings
+        off.enabled = false
+        localProxy.updateMITM(off)
+        updateMITM(mitmSettings)
     }
 
     /// Re-reads whether macOS trusts the CA, off the main thread.

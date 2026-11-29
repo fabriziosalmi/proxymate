@@ -352,6 +352,39 @@ nonisolated final class TLSManager: @unchecked Sendable {
         return identity
     }
 
+    /// Writes the Root CA, private key decrypted and followed by the
+    /// certificate, to `path` for the mitmproxy sidecar (`mitmproxy-ca.pem`
+    /// in its confdir). The file is created owner-only before anything is
+    /// written to it. The caller deletes it as soon as mitmdump has loaded
+    /// it, so the decrypted key stays on disk only while mitmdump starts.
+    func writeSidecarCA(to path: String) throws {
+        guard isCAInstalled else { throw TLSError.noCA }
+        let caPass = try queue.sync { () -> String in
+            try ensureCAKeyEncrypted()
+            return try getOrCreatePassphrase(account: caPassphraseAccount)
+        }
+        let fm = FileManager.default
+        try? fm.removeItem(atPath: path)
+        guard fm.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw TLSError.keyGenFailed("could not create \(path)")
+        }
+        // openssl truncates the existing file, which keeps its 0600 mode.
+        guard shellWithEnv("/usr/bin/openssl", args: [
+            "pkey", "-in", caKeyPath, "-passin", "env:PROXYMATE_CA_PASS", "-out", path
+        ], env: ["PROXYMATE_CA_PASS": caPass]) == 0 else {
+            try? fm.removeItem(atPath: path)
+            throw TLSError.keyGenFailed("could not decrypt the CA key for the sidecar")
+        }
+        guard let cert = fm.contents(atPath: caCertPath),
+              let handle = FileHandle(forWritingAtPath: path) else {
+            try? fm.removeItem(atPath: path)
+            throw TLSError.keyGenFailed("could not read the CA certificate")
+        }
+        defer { try? handle.close() }
+        handle.seekToEndOfFile()
+        handle.write(cert)
+    }
+
     private func cacheLeaf(_ identity: SecIdentity, for host: String) {
         queue.sync {
             if leafCache.count >= leafCacheMaxSize { leafCache.removeAll() }

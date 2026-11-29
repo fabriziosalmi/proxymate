@@ -12,6 +12,9 @@
 
 ### Fixes
 
+- **TLS interception signed with a CA nobody trusted.** Since 0.9.38 the mitmproxy sidecar generated its own CA instead of using Proxymate's Root CA, so every intercepted site failed certificate checks, whatever the Trust Certificate button showed. The sidecar now signs with Proxymate's Root CA: the decrypted key is written owner-only for mitmdump to load at start and deleted as soon as it has; the CA mitmdump generated for itself is removed. A new CA restarts interception.
+- **Streaming hosts were never excluded from interception.** The pattern added to mitmproxy's ignore list never matched, because mitmproxy compares host and port.
+- **Events from the interception addon never reached the app.** When the app's socket was not there at the addon's start, it never retried, so AI token counts and costs read through TLS interception were lost; its log lines were also dropped.
 - **"Upstream 127.0.0.1:3128 failed: Network is down" appeared during normal browsing.** The lines came from tunnels that had already finished successfully: the connection to Squid reported an error while the session was closing. They are gone, and a real failure now names the request (method and host) and the client port.
 - **An invalid Allowlist entry could send a different host direct.** In PAC Smart Bypass mode, entries were cleaned by dropping characters, so `a;b.com` became a DIRECT rule for `ab.com`. The Allowlist now refuses entries that can never match, and PAC skips invalid ones unchanged.
 - **The PAC file sent only part of 172.16.0.0/12 direct** (a /16 mask), and did not send `169.254.0.0/16` or `*.local` direct as the system settings do.
