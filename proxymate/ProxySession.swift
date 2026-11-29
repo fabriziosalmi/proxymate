@@ -28,6 +28,15 @@ nonisolated final class ProxySession: @unchecked Sendable {
     private var idleTimer: DispatchSourceTimer?
     private let onEvent: (@Sendable (LocalProxy.Event) -> Void)?
     private var isDone = false
+    // Set once the upstream has sent bytes or closed. A connection that
+    // already served the request can still report .failed while the
+    // session waits to close (measured: ENETDOWN on finished CONNECT
+    // tunnels to Squid, #50); that is not an upstream failure.
+    private var upstreamDelivered = false
+    // A refused or unreachable upstream puts the connection in .waiting,
+    // where Network.framework keeps retrying and the client would hang.
+    // It is answered with one 502, like .failed.
+    private var upstreamFailureHandled = false
 
     // Optional response buffering for cache/AI
     private var responseBuffer: Data?
@@ -191,8 +200,16 @@ nonisolated final class ProxySession: @unchecked Sendable {
             switch state {
             case .ready:
                 self.sendToUpstream(headerData: headerData, leftover: leftover)
-            case .failed(let err):
-                self.onEvent?(.log(.error, "Upstream \(upstreamHost):\(upstreamPort) failed: \(err.localizedDescription) [\(Self.describe(conn.currentPath))]"))
+            case .failed(let err), .waiting(let err):
+                if self.upstreamDelivered { self.finish(); return }
+                guard !self.upstreamFailureHandled else { return }
+                self.upstreamFailureHandled = true
+                self.onEvent?(.log(.error, Self.upstreamFailureMessage(
+                    upstream: "\(upstreamHost):\(upstreamPort)",
+                    request: Self.requestSummary(headerData),
+                    clientPort: Self.remotePort(self.client.endpoint),
+                    error: err.localizedDescription,
+                    path: Self.describe(conn.currentPath))))
                 self.sendError(status: "502 Bad Gateway",
                                body: "Upstream failed: \(err.localizedDescription)\n")
             case .cancelled:
@@ -206,6 +223,31 @@ nonisolated final class ProxySession: @unchecked Sendable {
     /// What the system said about the network path when a connection
     /// failed: status, reason and interfaces. Used to tell a real outage
     /// from a moment where macOS reports no usable path.
+    /// "<METHOD> <host>" from the request line, without path or query
+    /// (those can carry tokens). "CONNECT host:port" stays as sent.
+    static func requestSummary(_ headerData: Data) -> String {
+        let line = headerData.prefix(512).split(separator: UInt8(ascii: "\r"), maxSplits: 1,
+                                                omittingEmptySubsequences: false).first ?? Data()
+        let parts = String(decoding: line, as: UTF8.self).split(separator: " ")
+        guard parts.count >= 2 else { return "unparsed request" }
+        let method = parts[0].prefix(16)
+        var target = Substring(parts[1])
+        if let scheme = target.range(of: "://") { target = target[scheme.upperBound...] }
+        let authority = target.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        return "\(method) \(authority.prefix(255))"
+    }
+
+    static func remotePort(_ endpoint: NWEndpoint) -> UInt16? {
+        if case .hostPort(_, let port) = endpoint { return port.rawValue }
+        return nil
+    }
+
+    static func upstreamFailureMessage(upstream: String, request: String, clientPort: UInt16?,
+                                       error: String, path: String) -> String {
+        let client = clientPort.map { "client port \($0)" } ?? "client port unknown"
+        return "Upstream \(upstream) failed for \(request) (\(client)): \(error) [\(path)]"
+    }
+
     static func describe(_ path: NWPath?) -> String {
         guard let path else { return "path: none" }
         var parts = ["path: \(path.status)"]
@@ -236,7 +278,7 @@ nonisolated final class ProxySession: @unchecked Sendable {
                     self.startPipe(from: self.client, to: conn)
                     self.startPipe(from: conn, to: self.client)
                 })
-            case .failed:
+            case .failed, .waiting:
                 self.finish()
             default: break
             }
@@ -396,6 +438,10 @@ nonisolated final class ProxySession: @unchecked Sendable {
 
         from.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
             guard let self, !self.isDone else { return }
+
+            if from === self.upstream, (data?.isEmpty == false) || isComplete {
+                self.upstreamDelivered = true
+            }
 
             if let data, !data.isEmpty {
                 self.lastActivity = Date()
