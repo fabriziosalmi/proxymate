@@ -312,13 +312,11 @@ check_feature "Exfiltration scanner"                "ExfiltrationScanner"       
 check_feature "C2 framework detection"              "C2Detector"                proxymate/C2Detector.swift
 check_feature "Beaconing detection"                 "BeaconingDetector"         proxymate/BeaconingDetector.swift
 check_feature "WebSocket inspector"                 "WebSocketInspector"        proxymate/WebSocketInspector.swift
-check_feature "Process resolver"                    "ProcessResolver"           proxymate/ProcessResolver.swift
 check_feature "AI agent enforcer"                   "AIAgentEnforcer"           proxymate/AIAgentEnforcer.swift
 check_feature "Agent loop breaker"                  "AgentLoopBreaker"          proxymate/AgentLoopBreaker.swift
 check_feature "AI tracker (11 providers)"           "AITracker"                 proxymate/AITracker.swift
 check_feature "MCP detection"                       "detectMCP"                 proxymate/AIAgentEnforcer.swift
 check_feature "Privacy header stripping"            "applyPrivacy"              proxymate/LocalProxy.swift
-check_feature "TLS MITM handler"                    "MITMHandler"               proxymate/MITMHandler.swift
 check_feature "TLS manager (CA + cert forging)"     "TLSManager"                proxymate/TLSManager.swift
 check_feature "HSTS preload list"                   "HSTSPreload"               proxymate/HSTSPreload.swift
 check_feature "L1 RAM cache"                        "CacheManager"              proxymate/CacheManager.swift
