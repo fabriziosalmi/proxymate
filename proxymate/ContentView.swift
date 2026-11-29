@@ -1800,6 +1800,9 @@ struct AddAllowEntrySheet: View {
                 Text("Pattern").font(.caption).foregroundStyle(.secondary)
                 TextField("IP, CIDR (10.0.0.0/8), or domain", text: $pattern)
                     .textFieldStyle(.roundedBorder)
+                if let reason = hint {
+                    Text(reason).font(.caption2).foregroundStyle(.orange)
+                }
                 Text("An entry allows the host on every port and protocol.")
                     .font(.caption2).foregroundStyle(.tertiary)
                 Text("Note (optional)").font(.caption).foregroundStyle(.secondary)
@@ -1813,10 +1816,17 @@ struct AddAllowEntrySheet: View {
                     onAdd(AllowEntry(pattern: pattern, note: note))
                     dismiss()
                 }
-                .keyboardShortcut(.defaultAction).disabled(pattern.isEmpty)
+                .keyboardShortcut(.defaultAction)
+                .disabled(pattern.trimmingCharacters(in: .whitespaces).isEmpty || hint != nil)
+                .help(hint ?? "Add this entry")
             }
         }
         .padding(16).frame(width: 380)    }
+
+    private var hint: String? {
+        let t = pattern.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? nil : AllowlistMatcher.validationError(t)
+    }
 }
 
 // MARK: Threats sub-section (C2, Beaconing, Agent policies)

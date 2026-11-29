@@ -28,6 +28,43 @@ nonisolated struct AllowEntry: Identifiable, Codable, Hashable, Sendable {
 nonisolated enum AllowlistMatcher {
 
     /// Check if a host:port is allowed by any entry in the allowlist.
+    /// Why an allowlist pattern is refused, or nil when it is usable: a
+    /// domain (`corp.example`, `*.corp.example`), an IPv4 address or network
+    /// (at most /8 wide), or an IPv6 address or network (at most /8 wide).
+    /// Anything else would never match, and the PAC script must not receive
+    /// it either (#62 review: "a;b.com" turned into a DIRECT rule for ab.com).
+    static func validationError(_ raw: String) -> String? {
+        let t = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if t.contains(":") {
+            let parts = t.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count <= 2, parts[0].allSatisfy({ $0.isHexDigit || $0 == ":" }) else {
+                return "Not a valid IPv6 address or network, e.g. fd00::/8."
+            }
+            var buf = in6_addr()
+            guard inet_pton(AF_INET6, String(parts[0]), &buf) == 1 else {
+                return "Not a valid IPv6 address or network, e.g. fd00::/8."
+            }
+            if parts.count == 2 {
+                guard let p = Int(parts[1]), (0...128).contains(p) else {
+                    return "Not a valid IPv6 address or network, e.g. fd00::/8."
+                }
+                guard p >= 8 else { return "IPv6 networks wider than /8 would allow too much." }
+            }
+            return nil
+        }
+        // A single label ("printer", "nas") is a valid LAN host name here.
+        let label = t.hasPrefix("*.") ? String(t.dropFirst(2)) : t
+        if (1...63).contains(label.count), label.first != "-", label.last != "-",
+           label.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }),
+           !label.allSatisfy({ ("0"..."9").contains($0) }) {
+            return nil
+        }
+        if case .failure(let e) = DirectDestination.parse(t) {
+            return e == .tooBroad ? "Networks wider than /8 would allow too much of the internet." : e.message
+        }
+        return nil
+    }
+
     static func isAllowed(host: String, port: Int?, entries: [AllowEntry]) -> Bool {
         let h = host.lowercased()
         for entry in entries where entry.enabled {

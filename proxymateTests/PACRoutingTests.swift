@@ -107,4 +107,12 @@ final class PACRoutingTests: XCTestCase {
             XCTAssertTrue(route("203.0.114.1", mode: mode, extra: extra).hasPrefix("PROXY"))
         }
     }
+
+    // An allowlist entry with characters a domain cannot have is skipped,
+    // not trimmed: "a;b.com" must not become a DIRECT rule for ab.com.
+    func testInvalidAllowlistEntryIsSkippedNotTrimmed() {
+        XCTAssertTrue(route("ab.com", mode: .smartBypass, direct: ["a;b.com"]).hasPrefix("PROXY"))
+        XCTAssertTrue(route("ab.com", mode: .smartBypass, direct: ["a b.com", "a\"b.com"]).hasPrefix("PROXY"))
+        XCTAssertEqual(route("ok.example", mode: .smartBypass, direct: ["a;b.com", "ok.example"]), "DIRECT")
+    }
 }

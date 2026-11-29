@@ -1016,6 +1016,10 @@ final class AppState: ObservableObject {
     // MARK: - Allowlist
 
     func addAllowEntry(_ entry: AllowEntry) {
+        if let reason = AllowlistMatcher.validationError(entry.pattern) {
+            notify(.warn, "Not added to the Allowlist: \(reason)")
+            return
+        }
         allowlist.append(entry); save(); pushToCloud()
         syncRulesToListeners()
         log(.info, "Allowlisted \(entry.pattern)")
