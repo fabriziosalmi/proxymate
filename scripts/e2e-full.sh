@@ -140,10 +140,33 @@ code=$(pcurl -o /dev/null -w "%{http_code}" http://example.com/ || echo "000")
 
 # ── 5. EXFILTRATION SCANNER ──────────────────────────────────────────────
 section "5. EXFILTRATION SCANNER"
-code=$(pcurl -o /dev/null -w "%{http_code}" \
-    -H "X-Test-Key: AKIAIOSFODNN7EXAMPLE" http://httpbin.org/headers || echo "000")
-info "Sent AWS key in header, got: $code"
-skip "Exfiltration scanner — verify in app log (detection is log-only by default)"
+# A request that carries a secret must never reach the upstream. High and
+# critical hits are tarpitted: a "200 OK" status line, then a body that never
+# completes, so the HTTP code alone proves nothing. Lower severities get the
+# 403 block page. httpbin echoes the request headers, so the value showing up
+# in the body means the upstream received it.
+EXFIL_KEY="AKIAIOSFODNN7EXAMPLE"   # AWS's documented example key, severity critical
+probe_header() {  # $1 = X-Test-Key value; sets PROBE_RC, PROBE_CODE, PROBE_BODY
+    PROBE_BODY=$(curl -sS -x "$PROXY" --max-time 8 -H "X-Test-Key: $1" \
+        -w $'\n%{http_code}' http://httpbin.org/headers 2>/dev/null)
+    PROBE_RC=$?
+    PROBE_CODE=${PROBE_BODY##*$'\n'}
+}
+probe_header "proxymate-e2e-control"
+if [[ $PROBE_RC -ne 0 || "$PROBE_CODE" != "200" ]] || ! grep -q "proxymate-e2e-control" <<<"$PROBE_BODY"; then
+    skip "Exfiltration scanner: control request to httpbin failed (curl exit $PROBE_RC, HTTP $PROBE_CODE), cannot judge"
+else
+    probe_header "$EXFIL_KEY"
+    if grep -q "$EXFIL_KEY" <<<"$PROBE_BODY"; then
+        fail "Exfiltration scanner: the AWS key reached the upstream"
+    elif [[ $PROBE_RC -eq 28 ]]; then
+        pass "Exfiltration scanner: AWS key tarpitted (curl timed out, the upstream never saw it)"
+    elif [[ "$PROBE_CODE" == "403" ]]; then
+        pass "Exfiltration scanner: AWS key blocked (403, the upstream never saw it)"
+    else
+        fail "Exfiltration scanner: unexpected result (curl exit $PROBE_RC, HTTP $PROBE_CODE)"
+    fi
+fi
 
 # ── 6. CACHE ─────────────────────────────────────────────────────────────
 section "6. CACHE"
