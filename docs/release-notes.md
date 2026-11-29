@@ -2,7 +2,7 @@
 
 ## 0.9.62: five security fixes, a quit that restores the network, and screens that say what the app does
 
-*Unreleased*
+*Released 2026-11-29*
 
 0.9.61 was never released; its changes ship in this version. Upgrade is recommended for every user.
 
