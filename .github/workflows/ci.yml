@@ -1,74 +1,92 @@
-# Proxymate CI — currently disabled
+# Proxymate CI
 #
-# This project targets macOS 26 (Tahoe) and uses macOS-26-only APIs
-# (modern NSPanel, SMAppService 26, etc.). GitHub Actions does not yet
-# publish macos-26 runner images — the newest available is macos-15
-# with Xcode 16.4 + SDK 15.5, which refuses to build a macOS-26 target.
-# Not a code issue, an unsupported-platform issue on the CI side.
+# Builds the app and runs the unit test suite on every push to main and on
+# every pull request, on GitHub's macOS 26 runners (the project targets
+# macOS 26.1, so an older runner cannot build it).
 #
-# Authoritative release pipeline: ./scripts/build-dmg.sh on a Mac
-# running macOS 26. Workflow preserved for one-diff reactivation when
-# GH ships macos-26 runners — bump runs-on and restore push/PR triggers.
+# Signing is ad hoc: CI has no Developer ID certificate, and the tests only
+# need a signature the test host accepts. Notarized releases are still built
+# on a Mac with ./scripts/build-dmg.sh.
+#
+# The test step fails when fewer tests run than MIN_TESTS, so a test that
+# silently stops being compiled or discovered turns the check red. When tests
+# are removed on purpose, lower MIN_TESTS in the same pull request.
 
 name: CI
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MIN_TESTS: 329
+  SIGNING: >-
+    CODE_SIGN_IDENTITY=-
+    CODE_SIGN_STYLE=Manual
+    DEVELOPMENT_TEAM=
 
 jobs:
   build-and-test:
     name: Build & Test
-    runs-on: macos-15
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-
-      - name: Build
+      - name: Toolchain
         run: |
-          xcodebuild build \
-            -project proxymate.xcodeproj \
-            -scheme proxymate \
-            -configuration Debug \
-            -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_ALLOWED=NO
+          xcodebuild -version
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          echo "macOS SDK $sdk"
+          # The deployment target is 26.1; an older SDK cannot build it.
+          if [ "$(printf '%s\n' 26.1 "$sdk" | sort -V | head -1)" != "26.1" ]; then
+            echo "::error::macOS SDK $sdk is older than the 26.1 deployment target"
+            exit 1
+          fi
 
-      - name: Test
+      - name: Test (Debug)
         run: |
+          set -o pipefail
           xcodebuild test \
             -project proxymate.xcodeproj \
             -scheme proxymate \
             -destination 'platform=macOS' \
             -parallel-testing-enabled NO \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_ALLOWED=NO
+            $SIGNING 2>&1 | tee test.log | grep -E '(error|failed|passed|Executed) ' | grep -v ' passed (' || true
+          # xcodebuild's exit code alone is not trusted: check what ran.
+          line=$(grep -E 'Executed [0-9]+ tests?, with [0-9]+ failures?' test.log | tail -1 || true)
+          [ -n "$line" ] || { echo "::error::no test summary in the log, the tests did not run"; exit 1; }
+          echo "$line"
+          ran=$(echo "$line" | sed -E 's/.*Executed ([0-9]+) tests?.*/\1/')
+          failed=$(echo "$line" | sed -E 's/.*with ([0-9]+) failures?.*/\1/')
+          [ "$failed" = "0" ] || { echo "::error::$failed of $ran tests failed"; exit 1; }
+          grep -q '\*\* TEST SUCCEEDED \*\*' test.log || { echo "::error::xcodebuild did not report TEST SUCCEEDED"; exit 1; }
+          [ "$ran" -ge "$MIN_TESTS" ] || { echo "::error::only $ran tests ran, expected at least $MIN_TESTS"; exit 1; }
 
-  release-build:
-    name: Release Build
-    runs-on: macos-15
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: build-and-test
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-
-      - name: Build Release
+      - name: Build (Release)
         run: |
+          set -o pipefail
           xcodebuild build \
             -project proxymate.xcodeproj \
             -scheme proxymate \
             -configuration Release \
             -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_ALLOWED=NO
+            $SIGNING 2>&1 | tail -20
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Keep the test log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: proxymate-release
-          path: build/Build/Products/Release/proxymate.app
+          name: test-log
+          path: test.log
           if-no-files-found: ignore
