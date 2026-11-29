@@ -1326,6 +1326,31 @@ final class AppState: ObservableObject {
     /// "Allow host" from the Logs tab. It adds an Allowlist entry, the one
     /// list the Allow tab shows and PAC bypass reads; it used to add a
     /// WAF Allow Domain rule, which neither showed there nor bypassed PAC.
+    // MARK: - Attention
+
+    /// Why the header shows a warning while the proxy is on, or nil when
+    /// protection works as configured. Only conditions the app can verify:
+    /// WAF shadow mode (rules logged, not enforced) and a traffic pool
+    /// whose enabled members all failed their health check.
+    nonisolated static func attentionReason(isEnabled: Bool, shadowMode: Bool,
+                                            pools: [UpstreamPool],
+                                            health: [UUID: MemberHealth]) -> String? {
+        guard isEnabled else { return nil }
+        if shadowMode { return "Shadow mode: rules are logged, not enforced" }
+        if let pool = PoolRouter.trafficPool(in: pools) {
+            let members = pool.members.filter(\.enabled)
+            if !members.isEmpty, members.allSatisfy({ health[$0.id]?.isHealthy == false }) {
+                return "No healthy upstream in pool \(pool.name)"
+            }
+        }
+        return nil
+    }
+
+    var attentionReason: String? {
+        Self.attentionReason(isEnabled: isEnabled, shadowMode: wafShadowMode,
+                             pools: pools, health: poolHealth)
+    }
+
     // MARK: - Direct destinations (skip the proxy)
 
     /// Parsed entries; an entry saved by an older or edited build that no

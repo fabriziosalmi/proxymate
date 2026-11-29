@@ -164,11 +164,17 @@ struct ContentView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: state.isEnabled
-                  ? "shield.lefthalf.filled.trianglebadge.exclamationmark"
-                  : "shield.lefthalf.filled")
+            // Green check while protection works; the warning badge only
+            // for a reason the tooltip names (it used to show whenever the
+            // proxy was on).
+            let attention = state.attentionReason
+            Image(systemName: !state.isEnabled ? "shield.lefthalf.filled"
+                  : attention == nil ? "checkmark.shield.fill"
+                  : "shield.lefthalf.filled.trianglebadge.exclamationmark")
                 .font(.title2)
-                .foregroundStyle(state.isEnabled ? .green : .secondary)
+                .foregroundStyle(!state.isEnabled ? Color.secondary : attention == nil ? Color.green : Color.orange)
+                .help(!state.isEnabled ? "Proxymate is off" : attention ?? "Protection active")
+                .accessibilityLabel(!state.isEnabled ? "Off" : attention ?? "Protection active")
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {

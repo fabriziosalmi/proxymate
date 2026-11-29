@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MIN_TESTS: 324
+  MIN_TESTS: 329
   SIGNING: >-
     CODE_SIGN_IDENTITY=-
     CODE_SIGN_STYLE=Manual
