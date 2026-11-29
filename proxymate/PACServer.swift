@@ -126,27 +126,43 @@ nonisolated final class PACServer: @unchecked Sendable {
                     socks5Port: socks5Port, directDomains: directDomains)
     }
 
+    /// Destinations sent DIRECT in every mode, from the same lists as the
+    /// system proxy exceptions (ProxyManager): plain host names, localhost,
+    /// IPv4 literals in local and overlay-VPN ranges, and local or overlay
+    /// domain suffixes. A name that merely starts with "10." or "127." is
+    /// not an IPv4 literal and goes through the proxy.
+    static func localDirectBlock() -> String {
+        let nets = ProxyManager.bypassIPv4Ranges.map { r -> String in
+            let mask = r.prefix == 0 ? 0 : UInt32.max << (32 - UInt32(r.prefix))
+            let m = [24, 16, 8, 0].map { String((mask >> UInt32($0)) & 0xFF) }.joined(separator: ".")
+            return "isInNet(host, \"\(r.network)\", \"\(m)\")"
+        }.joined(separator: " ||\n             ")
+        let suffixes = ProxyManager.bypassDomainSuffixes
+            .map { "dnsDomainIs(host, \".\($0)\")" }.joined(separator: " || ")
+        return """
+            // Local and overlay-VPN destinations direct.
+            if (isPlainHostName(host) || host == "localhost" || \(suffixes)) {
+                return "DIRECT";
+            }
+            if (/^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(host) &&
+                (\(nets))) {
+                return "DIRECT";
+            }
+        """
+    }
+
     static func script(mode: PACSettings.PACMode, proxyPort: UInt16,
                        socks5Port: UInt16, directDomains: [String]) -> String {
         let proxy = "PROXY 127.0.0.1:\(proxyPort)"
         let socks = socks5Port > 0 ? "; SOCKS5 127.0.0.1:\(socks5Port)" : ""
         let fallback = "\(proxy)\(socks); DIRECT"
+        let localDirect = localDirectBlock()
 
         switch mode {
         case .allTraffic:
             return """
             function FindProxyForURL(url, host) {
-                // Local destinations direct: plain host names, localhost, and
-                // IPv4 literals in private ranges. Names that merely start
-                // with "10." or "127." go through the proxy.
-                if (isPlainHostName(host) || host == "localhost" ||
-                    (/^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(host) &&
-                     (isInNet(host, "127.0.0.0", "255.0.0.0") ||
-                      isInNet(host, "10.0.0.0", "255.0.0.0") ||
-                      isInNet(host, "172.16.0.0", "255.255.0.0") ||
-                      isInNet(host, "192.168.0.0", "255.255.0.0")))) {
-                    return "DIRECT";
-                }
+            \(localDirect)
                 return "\(fallback)";
             }
             """
@@ -165,17 +181,7 @@ nonisolated final class PACServer: @unchecked Sendable {
 
             return """
             function FindProxyForURL(url, host) {
-                // Local destinations direct: plain host names, localhost, and
-                // IPv4 literals in private ranges. Names that merely start
-                // with "10." or "127." go through the proxy.
-                if (isPlainHostName(host) || host == "localhost" ||
-                    (/^\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(host) &&
-                     (isInNet(host, "127.0.0.0", "255.0.0.0") ||
-                      isInNet(host, "10.0.0.0", "255.0.0.0") ||
-                      isInNet(host, "172.16.0.0", "255.255.0.0") ||
-                      isInNet(host, "192.168.0.0", "255.255.0.0")))) {
-                    return "DIRECT";
-                }
+            \(localDirect)
                 // Allowlisted domains bypass proxy
             \(conditions)
                 // Everything else through proxy
