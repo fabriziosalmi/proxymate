@@ -626,6 +626,7 @@ struct DirectSection: View {
                                 .help("Remove \(d)")
                                 .accessibilityLabel("Remove \(d)")
                                 Text(d).font(.system(.caption, design: .monospaced))
+                                    .copyable(d, label: "Copy destination")
                             }
                         }
                     }
@@ -697,7 +698,7 @@ struct PACSection: View {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                             Text(verbatim: PACServer.shared.pacURL)
                                 .font(.system(.caption2, design: .monospaced))
-                                .textSelection(.enabled)
+                                .copyable(PACServer.shared.pacURL, label: "Copy PAC URL")
                         }
                     }
 
@@ -846,6 +847,7 @@ struct ProxyRow: View {
                 Text(verbatim: "\(proxy.host):\(proxy.port)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .copyable("\(proxy.host):\(proxy.port)", label: "Copy address")
             }
             Spacer()
         }
@@ -1002,10 +1004,7 @@ struct LogsView: View {
                                         }
                                         Divider()
                                     }
-                                    Button("Copy") {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(entry.message, forType: .string)
-                                    }
+                                    Button("Copy") { Clipboard.copy(entry.copyLine()) }
                                     Button("Copy as JSON") {
                                         let obj: [String: Any] = [
                                             "timestamp": ISO8601DateFormatter().string(from: entry.timestamp),
@@ -1033,6 +1032,10 @@ struct LogsView: View {
                     .foregroundStyle(.secondary)
                     .help("The list keeps the last 500 entries. BLOCKED, BLACKLIST and AGENT lines appear once per host and rule, so this is not a count of blocks: see the Stats tab.")
                 Spacer()
+                Button("Copy visible") { Clipboard.copy(LogEntry.copyText(filteredLogs)) }
+                    .buttonStyle(.borderless)
+                    .disabled(filteredLogs.isEmpty)
+                    .help("Copy the entries shown, oldest first, with date, time and level")
                 Button("Clear") { confirmingClear = true }
                     .buttonStyle(.borderless)
                     .disabled(state.logs.isEmpty)
@@ -1079,11 +1082,11 @@ struct LogRow: View, Equatable {
                 .accessibilityLabel(entry.level.displayName)
             Text(entry.message)
                 .font(.caption2)
-                .textSelection(.enabled)
                 .lineLimit(2)
                 .help(entry.message)
             Spacer(minLength: 0)
         }
+        .copyable(entry.copyLine(), label: "Copy log line")
         .padding(.vertical, 1)
     }
     private var color: Color {
@@ -1352,6 +1355,7 @@ private struct TopHostsList: View {
                     Text(item.host)
                         .font(.system(.caption, design: .monospaced))
                         .lineLimit(1).truncationMode(.middle)
+                        .copyable(item.host, label: "Copy host")
                     Spacer()
                     Text(verbatim: item.profile.requestCount.formatted())
                         .font(.caption).monospacedDigit()
@@ -1548,6 +1552,7 @@ struct RuleRow: View {
                     .font(.callout)
                 Text("\(rule.kind.rawValue) • \(rule.pattern)")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .copyable(rule.pattern, label: "Copy pattern")
             }
             Spacer(minLength: 0)
         }
@@ -1780,6 +1785,7 @@ struct AllowEntryRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.pattern)
                     .font(.system(.callout, design: .monospaced))
+                    .copyable(entry.pattern, label: "Copy pattern")
                 if !entry.note.isEmpty {
                     Text(entry.note).font(.caption2).foregroundStyle(.secondary)
                 }
