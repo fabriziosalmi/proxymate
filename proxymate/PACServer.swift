@@ -188,14 +188,15 @@ nonisolated final class PACServer: @unchecked Sendable {
 
         case .smartBypass:
             // Sanitize domains to prevent JavaScript injection in PAC script
-            let safeDomains = directDomains.map { $0.filter { $0.isASCII && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._*-".contains($0) } }
-            let conditions = safeDomains.filter { !$0.isEmpty }.map { domain -> String in
-                if domain.hasPrefix("*.") {
-                    let suffix = String(domain.dropFirst(2))
-                    return "    if (dnsDomainIs(host, \".\(suffix)\") || host == \"\(suffix)\") return \"DIRECT\";"
-                } else {
-                    return "    if (host == \"\(domain)\" || dnsDomainIs(host, \".\(domain)\")) return \"DIRECT\";"
-                }
+            // Only entries that parse as domains reach the script. An entry
+            // with other characters is skipped, never trimmed: trimming
+            // "a;b.com" produced a DIRECT rule for ab.com.
+            let safeDomains = directDomains.compactMap { raw -> String? in
+                if case .success(.domain(let d)) = DirectDestination.parse(raw) { return d }
+                return nil
+            }
+            let conditions = safeDomains.map { domain in
+                "    if (host == \"\(domain)\" || dnsDomainIs(host, \".\(domain)\")) return \"DIRECT\";"
             }.joined(separator: "\n")
 
             return """
