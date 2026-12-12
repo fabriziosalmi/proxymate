@@ -78,6 +78,10 @@ Each commit should be reviewable in isolation and leave the repo in a buildable 
 - **Body** explains the *why*: hidden constraint, surprising behaviour, past incident. Not the *what* (the diff already shows that).
 - **Reference the relevant ROADMAP item or issue** when it exists.
 
+## Releases
+
+Set `MARKETING_VERSION` in the Xcode project and write the section in `docs/release-notes.md` with its *Released* line, then run `python3 scripts/sync_citation.py` before the tag: it moves `CITATION.cff` to that version and day. CI fails when it was not run.
+
 ## Security disclosure
 
 Do not open a public issue for suspected vulnerabilities. Preferred paths:
